@@ -9,6 +9,10 @@ from pulseclick.native import (
 
 
 class NativeKeyTests(unittest.TestCase):
+    def test_scan_code_flag_matches_the_win32_contract(self):
+        # 0x0004 is KEYEVENTF_UNICODE; hardware scan codes require 0x0008.
+        self.assertEqual(KEYEVENTF_SCANCODE, 0x0008)
+
     def test_w_uses_real_scan_code(self):
         with patch("pulseclick.native.user32.MapVirtualKeyW", return_value=0x11):
             event = InputController._key_input(ord("W"))

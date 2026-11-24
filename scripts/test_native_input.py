@@ -6,7 +6,7 @@ import tkinter as tk
 
 root_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root_dir))
-from pulseclick.native import InputController, enable_dpi_awareness
+from pulseclick.native import InputController, enable_dpi_awareness, user32
 
 enable_dpi_awareness()
 root = tk.Tk()
@@ -59,7 +59,23 @@ try:
     controller.press_keys([ord("W"), ord("A")], "sequence", 30, 40, wait)
     root.update()
     assert len(entry.get()) == 2, f"Sequence failed: {entry.get()!r}"
+
+    # Roblox-style movement: W and Shift must both remain down during the hold.
+    held_states = []
+
+    def observe_combo(milliseconds):
+        held_states.append((
+            bool(user32.GetAsyncKeyState(ord("W")) & 0x8000),
+            bool(user32.GetAsyncKeyState(16) & 0x8000),
+        ))
+        time.sleep(milliseconds / 1000)
+
+    controller.press_keys([ord("W"), 16], "combo", 200, 0, observe_combo)
+    assert held_states == [(True, True)], f"W+Shift was not held: {held_states!r}"
+    assert not user32.GetAsyncKeyState(ord("W")) & 0x8000, "W remained down"
+    assert not user32.GetAsyncKeyState(16) & 0x8000, "Shift remained down"
     print(f"Real Win32 click, combo and sequence: OK (text: {entry.get()!r})")
+    print("Real W+Shift hold and release: OK")
 finally:
     controller.set_cursor_position(*original)
     root.destroy()
