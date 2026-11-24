@@ -1,4 +1,4 @@
-# PulseClick
+# PulseClick RU
 
 <p align="center">
   <img src="assets/pulseclick.png" alt="PulseClick" width="128">
@@ -90,3 +90,96 @@ requirements.txt        Зафиксированные зависимости
 ## Безопасное использование
 
 Автоматический ввод может быть ограничен правилами отдельных программ и игр. Используйте PulseClick только там, где такая автоматизация разрешена. `Esc` и `F8` по умолчанию останавливают выполнение сценария.
+
+# PulseClick ENG
+
+<p align="center">
+  <img src="assets/pulseclick.png" alt="PulseClick" width="128">
+</p>
+
+<p align="center"><b>Click. Automatically.</b></p>
+
+PulseClick is a window-based auto-clicker for Windows with a visual script editor, automatic key presses, on-screen image search, and customizable mini-widgets.
+
+## Features
+
+- **Click scenarios:** any number of on‑screen points, mouse button selection, intervals, cycles, and clicks at the current cursor position.
+- **Keys and shortcuts:** recording multiple keys, simultaneous shortcuts or sequential playback, hold, pause, and repeat.
+- **Image search:** up to five screen fragments, match settings, and automatic click at the center of the found area.
+- **Mini‑widgets:** several visual styles, colors, and animations; a sidebar or a radial menu that appears on tap.
+- **Full access from the mini-menu:** compact panels for points, keys, cursor, and image search without opening the main window.
+- **Personalization:** Russian and English interfaces, appearance customization, and reassigning hotkeys.
+- **Auto-save:** the profile and settings are saved locally in `%LOCALAPPDATA%\PulseClick\profile.json`.
+
+## Default hotkeys
+
+| Key | Action |
+| --- | --- |
+| `F6` | Select screen points |
+| `F8` | Start or stop the script |
+| `Esc` | Emergency stop the script or cancel point selection |
+
+Hotkeys can be changed in the settings. When selecting points, the left mouse button adds a point, and the right button saves the set.
+
+## Requirements
+
+- Windows 10 or Windows 11, 64-bit version.
+- No Python is required to run the ready-made build.
+- Python 3.12 is recommended to run from source code.
+
+## Installation and running from source code
+
+Run the following commands in the project root:
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python app.py
+```
+
+## Ready-made build
+
+After the build, the executable file is located in `dist\PulseClick.exe`. This is a standalone single-file version: Python and dependencies are not required on the user’s computer.
+
+To rebuild:
+
+```powershell
+.venv\Scripts\python -m PyInstaller --noconfirm PulseClick.spec
+```
+
+The icon and required images are already listed in `PulseClick.spec`. To recreate the ICO from `assets\pulseclick.png`:
+
+```powershell
+.venv\Scripts\python scripts\create_icon.py
+```
+
+## Check
+
+Running automated tests:
+
+```powershell
+.venv\Scripts\python -m unittest discover -s tests -v
+```
+
+Checking the main window, mini-widget, radial menu, and compact panels in the built EXE:
+
+```powershell
+.venv\Scripts\python scripts\smoke_exe.py
+```
+
+## Project Structure
+
+```text
+app.py                  Entry point
+pulseclick/             Interface, scripts, input, and mini-widgets
+assets/                 Application icons and images
+scripts/                Resource assembly and checks
+tests/                  Automated tests
+PulseClick.spec         PyInstaller configuration
+pulseclick.manifest     Windows manifest
+requirements.txt         Fixed dependencies
+```
+
+## Safe Use
+
+Automatic input may be restricted by the rules of individual programs and games. Use PulseClick only where such automation is permitted. `Esc` and `F8` stop the script execution by default.
