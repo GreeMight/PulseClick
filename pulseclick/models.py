@@ -185,6 +185,7 @@ class Settings:
     mini_x: int = -1
     mini_y: int = -1
     language: str = "ru"
+    ui_mode: str = "modern"
     restore_window_on_stop: bool = True
     completion_toast: bool = True
     window_opacity: int = 100
@@ -193,6 +194,7 @@ class Settings:
     mini_style: str = "badge"
     mini_interface: str = "classic"
     mini_shape: str = "rounded"
+    mini_frame: str = "solid"
     mini_animation: str = "pulse"
     mini_accent: str = "#8B5CF6"
     mini_size: int = 58
@@ -205,6 +207,7 @@ class Settings:
     fishing_scan_ms: int = 350
     fishing_cooldown_ms: int = 1000
     fishing_hold_ms: int = 50
+    fishing_confirmations: int = 2
     capture_hotkey: int = DEFAULT_CAPTURE_HOTKEY
     start_hotkey: int = DEFAULT_START_HOTKEY
     stop_hotkey: int = DEFAULT_STOP_HOTKEY
@@ -238,8 +241,14 @@ class Settings:
         language = str(data.get("language", "ru"))
         if language not in {"ru", "en"}:
             language = "ru"
+        ui_mode = str(data.get("ui_mode", "modern"))
+        if ui_mode not in {"classic", "modern"}:
+            ui_mode = "modern"
         mini_style = str(data.get("mini_style", "badge"))
-        if mini_style not in {"badge", "orbit", "capsule", "crystal", "halo", "comet", "nova"}:
+        if mini_style not in {
+            "badge", "orbit", "capsule", "crystal", "halo", "comet", "nova",
+            "nebula", "dock", "quantum",
+        }:
             mini_style = "badge"
         mini_interface = str(data.get("mini_interface", "classic"))
         if mini_interface not in {"classic", "radial"}:
@@ -247,8 +256,13 @@ class Settings:
         mini_shape = str(data.get("mini_shape", "rounded"))
         if mini_shape not in {"rounded", "circle", "square"}:
             mini_shape = "rounded"
+        mini_frame = str(data.get("mini_frame", "solid"))
+        if mini_frame not in {"solid", "double", "corners", "dash"}:
+            mini_frame = "solid"
         mini_animation = str(data.get("mini_animation", "pulse"))
-        if mini_animation not in {"none", "pulse", "glow", "flow", "chase", "rainbow"}:
+        if mini_animation not in {
+            "none", "pulse", "glow", "flow", "chase", "rainbow", "breathe", "spark", "wave",
+        }:
             mini_animation = "none"
         cursor_style = str(data.get("cursor_style", "arrow"))
         if cursor_style not in {"arrow", "crosshair", "circle", "diamond", "custom"}:
@@ -267,6 +281,7 @@ class Settings:
             mini_x=_int(data.get("mini_x"), -1, -100000, 100000),
             mini_y=_int(data.get("mini_y"), -1, -100000, 100000),
             language=language,
+            ui_mode=ui_mode,
             restore_window_on_stop=_bool(data.get("restore_window_on_stop"), True),
             completion_toast=_bool(data.get("completion_toast"), True),
             window_opacity=_int(data.get("window_opacity"), 100, 0, 100),
@@ -275,6 +290,7 @@ class Settings:
             mini_style=mini_style,
             mini_interface=mini_interface,
             mini_shape=mini_shape,
+            mini_frame=mini_frame,
             mini_animation=mini_animation,
             mini_accent=mini_accent if mini_accent.startswith("#") and len(mini_accent) == 7 else "#8B5CF6",
             mini_size=_int(data.get("mini_size"), 58, 42, 96),
@@ -287,6 +303,7 @@ class Settings:
             fishing_scan_ms=_int(data.get("fishing_scan_ms"), 350, 100, 10000),
             fishing_cooldown_ms=_int(data.get("fishing_cooldown_ms"), 1000, 0, 60000),
             fishing_hold_ms=_int(data.get("fishing_hold_ms"), 50, 0, 5000),
+            fishing_confirmations=_int(data.get("fishing_confirmations"), 2, 1, 3),
             capture_hotkey=capture,
             start_hotkey=start,
             stop_hotkey=stop,
@@ -297,15 +314,47 @@ class Settings:
 
 
 @dataclass
+class BattleConfig:
+    indicator_path: str = ""
+    auto_path: str = ""
+    confidence: int = 85
+    scan_ms: int = 350
+    end_misses: int = 3
+    battle_start_delay_ms: int = 400
+    post_battle_delay_ms: int = 800
+
+    @property
+    def is_ready(self) -> bool:
+        return bool(self.indicator_path and self.auto_path)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "BattleConfig":
+        return cls(
+            indicator_path=str(data.get("indicator_path", ""))[:1024],
+            auto_path=str(data.get("auto_path", ""))[:1024],
+            confidence=_int(data.get("confidence"), 85, 50, 99),
+            scan_ms=_int(data.get("scan_ms"), 350, 100, 10000),
+            end_misses=_int(data.get("end_misses"), 3, 1, 20),
+            battle_start_delay_ms=_int(data.get("battle_start_delay_ms"), 400, 0, 60000),
+            post_battle_delay_ms=_int(data.get("post_battle_delay_ms"), 800, 0, 60000),
+        )
+
+
+@dataclass
 class Profile:
     actions: list[Action] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
     fishing_targets: list[FishingTarget] = field(default_factory=list)
+    battle_config: BattleConfig = field(default_factory=BattleConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "version": 3,
+            "version": 4,
             "settings": self.settings.to_dict(),
             "actions": [action.to_dict() for action in self.actions],
             "fishing_targets": [target.to_dict() for target in self.fishing_targets[:5]],
+            "battle_config": self.battle_config.to_dict(),
         }

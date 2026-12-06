@@ -182,9 +182,12 @@ try:
 
     # Full access opens a compact pointer tool directly from the radial node.
     rect = mini["rect"]
+    time.sleep(0.5)
     user32.SetForegroundWindow(mini["hwnd"])
     user32.SetCursorPos(rect.left + mini["width"] // 2, rect.top + mini["height"] // 2)
+    time.sleep(0.2)
     user32.mouse_event(0x0002, 0, 0, 0, None)
+    time.sleep(0.12)
     user32.mouse_event(0x0004, 0, 0, 0, None)
     radial = wait_window(
         lambda item: 500 <= item["width"] <= 750 and 400 <= item["height"] <= 650,
@@ -201,12 +204,15 @@ try:
         "Compact pointer tool owned by the packaged build",
     )
     capture(tool, "pulseclick-exe-pointer-tool.png")
-    user32.SetCursorPos(5, 5)
+    user32.SetCursorPos(main["rect"].left + 200, main["rect"].top + 600)
+    time.sleep(0.2)
     user32.mouse_event(0x0002, 0, 0, 0, None)
     time.sleep(0.12)
     user32.mouse_event(0x0004, 0, 0, 0, None)
-    time.sleep(0.25)
-    time.sleep(0.8)
+    for _ in range(16):
+        time.sleep(0.25)
+        if not any(item["hwnd"] == tool["hwnd"] for item in windows()):
+            break
     assert not any(item["hwnd"] == tool["hwnd"] for item in windows()), \
         "Compact pointer tool did not close after an outside click"
     user32.SetCursorPos(point.x, point.y)

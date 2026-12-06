@@ -53,6 +53,8 @@ class FishingUITests(unittest.TestCase):
         self.app.fishing_cooldown_var.set("1200")
         self.app.fishing_hold_var.set("70")
         self.app.fishing_confidence_var.set(91)
+        self.app.fishing_confirm_var.set("3")
+        self.app._fishing_confirmations_changed()
         self.app.delay_var.set("0")
         with patch.object(self.app.engine, "start_fishing", return_value=True) as start:
             self.app._start_fishing()
@@ -61,6 +63,7 @@ class FishingUITests(unittest.TestCase):
         settings = start.call_args.args[1]
         self.assertEqual((settings.fishing_scan_ms, settings.fishing_cooldown_ms, settings.fishing_hold_ms), (450, 1200, 70))
         self.assertEqual(settings.fishing_confidence, 91)
+        self.assertEqual(settings.fishing_confirmations, 3)
         self.app._set_running_ui(False)
 
         self.app._delete_fishing_target(self.app.fishing_targets[0])
@@ -68,6 +71,7 @@ class FishingUITests(unittest.TestCase):
         loaded = load_profile(self.profile_path)
         self.assertEqual(len(loaded.fishing_targets), 4)
         self.assertEqual(loaded.actions[-1].kind, "pointer")
+        self.assertEqual(loaded.settings.fishing_confirmations, 3)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@ import customtkinter as ctk
 from PIL import Image
 
 from pulseclick.i18n import RU, EN
-from pulseclick.models import Action
+from pulseclick.models import Action, Profile, Settings
+from pulseclick.storage import save_profile
 
 
 class CustomizationTests(unittest.TestCase):
@@ -19,7 +20,9 @@ class CustomizationTests(unittest.TestCase):
         ctk.set_widget_scaling(1.0)
         self.temp = tempfile.TemporaryDirectory()
         self.old_path = os.environ.get("PULSECLICK_PROFILE_PATH")
-        os.environ["PULSECLICK_PROFILE_PATH"] = str(Path(self.temp.name) / "profile.json")
+        self.profile_path = Path(self.temp.name) / "profile.json"
+        os.environ["PULSECLICK_PROFILE_PATH"] = str(self.profile_path)
+        save_profile(Profile(settings=Settings(ui_mode="classic")), self.profile_path)
         from pulseclick.ui import PulseClickApp
         self.app = PulseClickApp()
         self.app.update()
@@ -409,6 +412,50 @@ class CustomizationTests(unittest.TestCase):
         self.assertTrue(self.app.engine.start([Action(x=1, y=1)], self.app.settings))
         self.app.engine.wait(2)
         self.assertEqual(fake_cursor.events, ["apply", "restore"])
+
+    def test_animation_frames_are_prepared_incrementally_and_old_build_is_cancelled(self):
+        from unittest.mock import patch
+
+        self.app._set_mini_enabled(True)
+        mini = self.app.mini_widget
+        self.app.mini_animation_var.set(self.app.option_label("mini_animation", "flow"))
+        with patch.object(mini, "_create_icon", wraps=mini._create_icon) as create_icon:
+            self.app._appearance_changed()
+            self.assertEqual(create_icon.call_count, 1)
+            self.assertEqual(len(mini._animation_frames), 1)
+            self.assertIsNotNone(mini._icon_image)
+            self.app.mini_animation_var.set(self.app.option_label("mini_animation", "pulse"))
+            self.app._appearance_changed()
+            self.assertEqual(create_icon.call_count, 2)
+            self.pump_for_test()
+        self.assertEqual(len(mini._animation_frames), 12)
+        # One immediate frame from the cancelled flow build plus 12 pulse frames.
+        self.assertEqual(create_icon.call_count, 13)
+
+    def test_cursor_and_mini_changes_only_update_their_own_subsystem(self):
+        from unittest.mock import patch
+
+        mini = self.app.mini_widget
+        with patch.object(mini, "apply_appearance") as appearance:
+            self.app.cursor_enabled_var.set(True)
+            self.app._appearance_changed()
+            appearance.assert_not_called()
+        with (
+            patch.object(self.app.cursor_overlay, "apply") as overlay,
+            patch.object(self.app.cursor_manager, "restore") as restore,
+            patch.object(self.app, "_sync_tk_cursor") as sync_cursor,
+        ):
+            self.app.mini_accent_var.set(self.app.option_label("color", "#67E8F9"))
+            self.app._appearance_changed()
+            overlay.assert_not_called()
+            restore.assert_not_called()
+            sync_cursor.assert_not_called()
+
+    def pump_for_test(self, seconds=0.12):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.app.update()
+            time.sleep(0.004)
 
 
 if __name__ == "__main__":

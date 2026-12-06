@@ -121,5 +121,28 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(loaded.settings.fishing_cooldown_ms, 1200)
 
 
+    def test_last_known_good_backup_recovers_damaged_primary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            save_profile(Profile(settings=Settings(interval_ms=111)), path)
+            save_profile(Profile(settings=Settings(interval_ms=222)), path)
+            self.assertTrue(path.with_suffix(".bak").is_file())
+            path.write_text("damaged", encoding="utf-8")
+            recovered = load_profile(path)
+            self.assertEqual(recovered.settings.interval_ms, 111)
+            self.assertFalse(list(Path(directory).glob("*.tmp")))
+
+    def test_damaged_current_profile_does_not_replace_valid_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            save_profile(Profile(settings=Settings(interval_ms=111)), path)
+            save_profile(Profile(settings=Settings(interval_ms=222)), path)
+            backup = path.with_suffix(".bak").read_bytes()
+            path.write_text("broken", encoding="utf-8")
+            save_profile(Profile(settings=Settings(interval_ms=333)), path)
+            self.assertEqual(path.with_suffix(".bak").read_bytes(), backup)
+            self.assertEqual(load_profile(path).settings.interval_ms, 333)
+
+
 if __name__ == "__main__":
     unittest.main()

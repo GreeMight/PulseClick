@@ -71,7 +71,7 @@ try:
     backdrop.deiconify()
     pump(0.5)
 
-    # The original icon remains available alongside all six new variants.
+    # The original icon remains available alongside every wide variant.
     app.mini_widget.badge.geometry("+145+118")
     classic = grab(app.mini_widget.badge, "mini-classic-live.png")
     shots = []
@@ -110,13 +110,34 @@ try:
     app.settings.mini_image_path = ""
 
     app.settings.mini_style = "nova"
-    for effect in ("flow", "chase", "rainbow"):
+    frame_shots = []
+    for frame in ("solid", "double", "corners", "dash"):
+        app.settings.mini_frame = frame
+        app.mini_widget.apply_appearance()
+        shot = grab(app.mini_widget.badge, f"mini-frame-{frame}-live.png")
+        frame_shots.append((frame, shot))
+    app.settings.mini_frame = "solid"
+
+    animation_shots = []
+    for effect in ("none", "pulse", "glow", "flow", "chase", "rainbow", "breathe", "spark", "wave"):
         app.settings.mini_animation = effect
         app.mini_widget.apply_appearance()
         pump(0.28)
-        grab(app.mini_widget.badge, f"mini-animation-{effect}-live.png")
+        shot = grab(app.mini_widget.badge, f"mini-animation-{effect}-live.png")
+        animation_shots.append((effect, shot))
     app.settings.mini_animation = "none"
-    print("New edge animations captured live")
+
+    for name, entries in (("mini-frames-live.png", frame_shots), ("mini-animations-live.png", animation_shots)):
+        rows = (len(entries) + 1) // 2
+        sheet = Image.new("RGB", (760, 55 + rows * 145), "#F8FAFC")
+        draw = ImageDraw.Draw(sheet)
+        for index, (label, shot) in enumerate(entries):
+            column, row = index % 2, index // 2
+            x, y = 25 + column * 370, 42 + row * 145
+            draw.text((x, y - 28), label.upper(), fill="#3F3155", font=label_font(17))
+            sheet.paste(shot, (x, y))
+        sheet.save(BUILD / name)
+    print("All frame styles and animation modes captured live")
 
     app.settings.mini_interface = "classic"
     app.mini_widget.toggle_panel()

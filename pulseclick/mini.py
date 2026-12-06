@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections import OrderedDict
 import math
 from pathlib import Path
 import tkinter as tk
@@ -11,7 +12,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageTk
 
 from .gif_frames import load_mini_image_frames
 from .mini_styles import (
-    draw_badge_animation, flatten_mini_transparency, mini_dimensions, render_mini_widget,
+    draw_badge_animation, draw_badge_frame, flatten_mini_transparency,
+    mini_dimensions, render_mini_widget,
 )
 from .theme import (
     BORDER, FONT, GREEN, LAVENDER, MUTED, PANEL, PANEL_ALT, PURPLE,
@@ -19,6 +21,23 @@ from .theme import (
 )
 
 TRANSPARENT_COLOR = "#010203"
+_MINI_SOURCE_CACHE = OrderedDict()
+
+
+def _load_cached_mini_image(path: Path):
+    """Reuse decoded pixels when only a colour, frame or animation changes."""
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    cached = _MINI_SOURCE_CACHE.get(key)
+    if cached is not None:
+        _MINI_SOURCE_CACHE.move_to_end(key)
+        return cached
+    frames, durations = load_mini_image_frames(path)
+    _MINI_SOURCE_CACHE[key] = (frames, durations)
+    _MINI_SOURCE_CACHE.move_to_end(key)
+    while len(_MINI_SOURCE_CACHE) > 4:
+        _MINI_SOURCE_CACHE.popitem(last=False)
+    return frames, durations
 
 
 def _rgb(color: str) -> tuple[int, int, int]:
@@ -66,6 +85,7 @@ def render_mini_badge(
     background: str = PANEL_ALT,
     animation: str = "none",
     phase: float = 0.0,
+    frame: str = "solid",
 ) -> Image.Image:
     """Render the complete icon so no child widget can leave rectangular corners."""
     scale = 4
@@ -73,7 +93,8 @@ def render_mini_badge(
     high = Image.new("RGBA", (high_size, high_size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(high)
     bounds = (0, 0, high_size - 1, high_size - 1)
-    shape_args = {"fill": background, "outline": accent, "width": max(1, border_width * scale)}
+    base_accent = _mix(accent, background, 0.58) if frame in {"corners", "dash"} else accent
+    shape_args = {"fill": background, "outline": base_accent, "width": max(1, border_width * scale)}
     if shape == "circle":
         draw.ellipse(bounds, **shape_args)
     elif shape == "rounded":
@@ -91,6 +112,7 @@ def render_mini_badge(
             points.append((center + math.cos(angle) * radius, center + math.sin(angle) * radius))
         draw.polygon(points, fill=LAVENDER)
     draw_badge_animation(high, size, shape, accent, animation, phase)
+    draw_badge_frame(high, size, shape, accent, frame, scale)
     badge = high.resize((size, size), Image.Resampling.LANCZOS)
     if source is not None:
         icon = render_mini_image(source, size, shape)
@@ -165,37 +187,43 @@ class MiniWidget:
             return
         settings = self.app.settings
         size = int(settings.mini_size)
+        appearance_key = (
+            size, settings.mini_style, settings.mini_shape, settings.mini_frame,
+            settings.mini_animation, settings.mini_accent, settings.mini_image_path,
+            self.app.engine.is_running,
+        )
+        frames = getattr(self, "_animation_frames", [])
+        if getattr(self, "_appearance_key", None) == appearance_key:
+            # A repeated signal must not restart the animation or touch pixels.
+            if self.badge.winfo_viewable() and len(frames) > 1 and not self._animation_after:
+                self._animation_after = self.badge.after(self._animation_durations[0], self._animate)
+            return
         width, height = mini_dimensions(size, settings.mini_style)
         self.badge.geometry(f"{width}x{height}")
-        appearance_key = (
-            size, settings.mini_style, settings.mini_shape, settings.mini_animation,
-            settings.mini_accent, settings.mini_image_path, self.app.engine.is_running,
-        )
-        if getattr(self, "_appearance_key", None) != appearance_key:
-            self._appearance_key = appearance_key
-            image_path = Path(settings.mini_image_path) if settings.mini_image_path else None
-            self._source_image = None
-            self._source_frames = []
-            self._source_durations = []
-            if image_path and image_path.is_file():
-                try:
-                    frames, durations = load_mini_image_frames(image_path)
-                    self._source_frames = frames
-                    self._source_durations = durations
-                    self._source_image = frames[0]
-                except Exception:
-                    # A stale or damaged profile path must never break the widget.
-                    self._source_frames = []
-                    self._source_durations = []
-                    self._source_image = None
-            self._prepare_animation_frames()
+        self._appearance_key = appearance_key
+        image_path = Path(settings.mini_image_path) if settings.mini_image_path else None
+        self._source_image = None
+        self._source_frames = []
+        self._source_durations = []
+        if image_path and image_path.is_file():
+            try:
+                frames, durations = _load_cached_mini_image(image_path)
+                self._source_frames = frames
+                self._source_durations = durations
+                self._source_image = frames[0]
+            except Exception:
+                # A stale or damaged profile path must never break the widget.
+                self._source_frames = []
+                self._source_durations = []
+                self._source_image = None
+        self._prepare_animation_frames()
         if self._animation_after:
             try:
                 self.badge.after_cancel(self._animation_after)
             except Exception:
                 pass
             self._animation_after = None
-        frames = getattr(self, "_animation_frames", [])
+        frames = self._animation_frames
         if self.badge.winfo_viewable() and len(frames) > 1:
             self._animation_after = self.badge.after(self._animation_durations[0], self._animate)
 
@@ -209,58 +237,93 @@ class MiniWidget:
                 size, settings.mini_style, accent or settings.mini_accent,
                 self.t("mini.active") if running else self.t("mini.idle"),
                 actual_source, running, settings.mini_animation, phase,
+                frame=settings.mini_frame,
             )
         else:
             image = render_mini_badge(
                 actual_source, size, settings.mini_shape,
                 accent or settings.mini_accent, border_width, background,
-                settings.mini_animation, phase,
+                settings.mini_animation, phase, frame=settings.mini_frame,
             )
         return ImageTk.PhotoImage(image, master=self.badge)
 
     def _prepare_animation_frames(self) -> None:
-        """Render animation once; the timer only swaps existing images."""
+        """Show frame zero now; build the rest during Tk idle time."""
+        self._cancel_animation_frame_build()
+        generation = self._frame_build_generation
         settings = self.app.settings
-        frames = []
+        plan = []
         source_frames = getattr(self, "_source_frames", [])
-        edge_motion = settings.mini_animation in {"flow", "chase", "rainbow"}
+        edge_motion = settings.mini_animation in {"flow", "chase", "rainbow", "spark", "wave"}
         if len(source_frames) > 1:
             # GIF timing owns the cycle; a selected travelling edge can follow it.
             for index, source in enumerate(source_frames):
                 phase = index / len(source_frames) if edge_motion else 0.0
-                frames.append(self._create_icon(source=source, phase=phase))
-            durations = list(self._source_durations)
+                plan.append(({"source": source, "phase": phase}, self._source_durations[index]))
         elif settings.mini_animation == "none":
-            frames.append(self._create_icon())
-            durations = [90]
+            plan.append(({}, 90))
         else:
             # A short sampled cycle is visually smooth without Pillow rendering
             # and CTkImage allocation on every timer tick.
             steps = 16 if edge_motion else 12
+            duration = 75 if edge_motion else 90
             for index in range(steps):
                 linear_phase = index / steps
                 wave = (math.sin(index * math.tau / steps) + 1) / 2
                 if settings.mini_animation == "pulse":
-                    frames.append(self._create_icon(
-                        border_width=1 + round(wave * 2),
-                        accent=_mix(settings.mini_accent, "#FFFFFF", wave * 0.45),
-                        phase=wave,
-                    ))
-                elif settings.mini_animation == "glow":
-                    frames.append(self._create_icon(
-                        border_width=2,
-                        accent=_mix(BORDER, settings.mini_accent, 0.25 + wave * 0.75),
-                        background=_mix(PANEL_ALT, settings.mini_accent, wave * 0.12),
-                        phase=wave,
-                    ))
+                    options = {
+                        "border_width": 1 + round(wave * 2),
+                        "accent": _mix(settings.mini_accent, "#FFFFFF", wave * 0.45),
+                        "phase": wave,
+                    }
+                elif settings.mini_animation in {"glow", "breathe"}:
+                    strength = 0.12 if settings.mini_animation == "glow" else 0.22
+                    options = {
+                        "border_width": 1 + round(wave * (1 if settings.mini_animation == "breathe" else 0)),
+                        "accent": _mix(BORDER, settings.mini_accent, 0.25 + wave * 0.75),
+                        "background": _mix(PANEL_ALT, settings.mini_accent, wave * strength),
+                        "phase": wave,
+                    }
                 else:
-                    frames.append(self._create_icon(border_width=2, phase=linear_phase))
-            durations = [75 if edge_motion else 90] * len(frames)
-        self._animation_frames = frames
-        self._animation_durations = durations
+                    options = {"border_width": 2, "phase": linear_phase}
+                plan.append((options, duration))
+        options, duration = plan[0]
+        self._animation_frames = [self._create_icon(**options)]
+        self._animation_durations = [duration]
         self._animation_index = 0
-        self._icon_image = frames[0]
+        self._icon_image = self._animation_frames[0]
         self.icon_label.configure(image=self._icon_image, text="")
+        if len(plan) > 1:
+            self._frame_build_after = self.badge.after_idle(
+                self._build_remaining_animation_frames, generation, plan, 1,
+            )
+
+    def _cancel_animation_frame_build(self) -> None:
+        self._frame_build_generation = getattr(self, "_frame_build_generation", 0) + 1
+        callback = getattr(self, "_frame_build_after", None)
+        if callback:
+            try:
+                self.badge.after_cancel(callback)
+            except Exception:
+                pass
+        self._frame_build_after = None
+
+    def _build_remaining_animation_frames(self, generation: int, plan: list, index: int) -> None:
+        self._frame_build_after = None
+        if self._closed or generation != self._frame_build_generation:
+            return
+        options, duration = plan[index]
+        self._animation_frames.append(self._create_icon(**options))
+        self._animation_durations.append(duration)
+        next_index = index + 1
+        if next_index < len(plan):
+            # One frame per idle callback keeps input and painting responsive.
+            self._frame_build_after = self.badge.after_idle(
+                self._build_remaining_animation_frames, generation, plan, next_index,
+            )
+            return
+        if self.badge.winfo_viewable() and not self._animation_after:
+            self._animation_after = self.badge.after(self._animation_durations[0], self._animate)
 
     def _render_icon(self, border_width=1, accent=None, background=PANEL_ALT) -> None:
         self._icon_image = self._create_icon(border_width, accent, background)
@@ -483,8 +546,13 @@ class MiniWidget:
         self._dragging = False
 
     def set_running(self, running: bool) -> None:
+        running = bool(running)
+        if getattr(self, "_running_state", None) == running:
+            return
+        self._running_state = running
         self.sidebar.set_running(running)
-        self._appearance_key = None
+        # apply_appearance() includes the running state in its cache key. Do not
+        # invalidate that key here: tab changes must never rebuild every frame.
         self.apply_appearance()
         if self.radial_panel is not None:
             self.radial_panel.refresh()
@@ -514,6 +582,7 @@ class MiniWidget:
             return
         self._closed = True
         self._stop_outside_watch()
+        self._cancel_animation_frame_build()
         if self._animation_after:
             try:
                 self.badge.after_cancel(self._animation_after)

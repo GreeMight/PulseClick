@@ -166,7 +166,8 @@ class SurfaceCompositor:
             opacity = max(0, min(100, int(opacity)))
             key = (id(background), background.size)
             if key != self._background_key or opacity != self._opacity:
-                overlay = Image.new("RGB", background.size, PANEL)
+                panel_color = self.app._calculated_panel_color()
+                overlay = Image.new("RGB", background.size, panel_color)
                 self._composite = Image.blend(background.convert("RGB"), overlay, opacity / 100)
                 self._background_key = key
                 self._opacity = opacity
@@ -197,7 +198,14 @@ class SurfaceCompositor:
             color = widget.cget("fg_color")
         except Exception:
             return False
-        return color in SURFACE_COLORS
+        dynamic_colors = {
+            self.app.panel_color,
+            getattr(self.app, "panel_color", PANEL),
+        }
+        if self.app.settings.ui_mode == "modern":
+            from .modern_ui import AURORA_PANEL_ALT
+            dynamic_colors.update((AURORA_PANEL_ALT, "#0C1525"))
+        return color in SURFACE_COLORS or color in dynamic_colors
 
     def _in_current_tab(self, widget) -> bool:
         tabs = getattr(self.app, "section_tabs", None)
@@ -282,14 +290,14 @@ class SurfaceCompositor:
         right, bottom = min(root_width, x + width), min(root_height, y + height)
         if right <= left or bottom <= top:
             return None
-        crop = Image.new("RGB", (width, height), PANEL)
+        crop = Image.new("RGB", (width, height), self.app.panel_color)
         crop.paste(self._composite.crop((left, top, right, bottom)), (left - x, top - y))
         if radius and widget in (getattr(self.app, "left_panel", None), getattr(self.app, "right_panel", None)):
             # Only the two outer panels have rounded cut-outs.  Nested surfaces
             # reuse the same pixels, so no seams appear between tabs or scrolls.
             root_image = getattr(self.app, "_background_source_display", None)
             if root_image is not None:
-                base = Image.new("RGB", (width, height), PANEL)
+                base = Image.new("RGB", (width, height), self.app.panel_color)
                 base.paste(root_image.crop((left, top, right, bottom)), (left - x, top - y))
                 scale = 2
                 mask = Image.new("L", (width * scale, height * scale), 0)
@@ -363,7 +371,7 @@ class SurfaceCompositor:
         photo = ImageTk.PhotoImage(crop, master=self.app)
         surface = getattr(frame, "_pulseclick_surface_label", None)
         if surface is None or not surface.winfo_exists():
-            surface = tk.Canvas(frame, borderwidth=0, highlightthickness=0, bg=PANEL)
+            surface = tk.Canvas(frame, borderwidth=0, highlightthickness=0, bg=self.app.panel_color)
             surface.place(x=0, y=0, relwidth=1, relheight=1)
             surface.tk.call("lower", surface._w)
             frame._pulseclick_surface_label = surface

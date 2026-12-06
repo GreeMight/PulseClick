@@ -156,5 +156,23 @@ class EngineTests(unittest.TestCase):
         self.assertGreaterEqual(len(controller.events), 1)
 
 
+    def test_running_scenario_owns_an_immutable_key_list_snapshot(self):
+        controller = FakeController()
+        engine = AutomationEngine(controller=controller)
+        action = Action(
+            kind="key", key_codes=[17, 87], key_names=["Ctrl", "W"],
+            key_mode="combo", hold_ms=10,
+        )
+        self.assertTrue(engine.start(
+            [action], Settings(infinite=True, interval_ms=100, start_delay_ms=0, restore_cursor=False),
+        ))
+        self.assertTrue(controller.first_action.wait(1))
+        action.key_codes[0] = 65
+        action.key_names[0] = "Changed"
+        engine.stop()
+        engine.wait(2)
+        self.assertEqual(controller.events[0], ("keys", (17, 87), "combo", 10, 50))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ from pulseclick.storage import load_profile, save_profile
 
 
 class MiniVariantTests(unittest.TestCase):
-    def test_all_six_variants_render_at_live_geometry_with_transparency(self):
+    def test_all_variants_render_at_live_geometry_with_transparency(self):
         for style in MINI_STYLES:
             with self.subTest(style=style):
                 image = render_mini_widget(58, style, "#8B5CF6", "Выключен")
@@ -80,6 +80,42 @@ class MiniVariantTests(unittest.TestCase):
         self.assertEqual(fallback.mini_style, "badge")
         self.assertEqual(fallback.mini_interface, "classic")
         self.assertFalse(fallback.mini_full_access)
+
+
+    def test_all_frame_types_render_for_badges_and_wide_widgets(self):
+        from pulseclick.mini import render_mini_badge
+        from pulseclick.mini_styles import MINI_FRAMES
+
+        for frame in MINI_FRAMES:
+            for style in ("nebula", "dock", "quantum"):
+                with self.subTest(frame=frame, style=style):
+                    image = render_mini_widget(
+                        72, style, "#67E8F9", "Активен", running=True,
+                        animation="wave", phase=0.4, frame=frame,
+                    )
+                    self.assertEqual(image.size, mini_dimensions(72, style))
+                    self.assertTrue(set(image.getchannel("A").tobytes()).issubset({0, 255}))
+            badge = render_mini_badge(
+                None, 72, "rounded", "#8B5CF6", animation="spark",
+                phase=0.3, frame=frame,
+            )
+            self.assertTrue(set(badge.getchannel("A").tobytes()).issubset({0, 255}))
+            self.assertEqual(Settings.from_dict({"mini_frame": frame}).mini_frame, frame)
+        self.assertEqual(Settings.from_dict({"mini_frame": "broken"}).mini_frame, "solid")
+
+    def test_new_animation_modes_change_frames_and_survive_round_trip(self):
+        for animation in ("breathe", "spark", "wave"):
+            with self.subTest(animation=animation):
+                first = render_mini_widget(
+                    72, "quantum", "#8B5CF6", "Выключен",
+                    animation=animation, phase=0.0,
+                )
+                second = render_mini_widget(
+                    72, "quantum", "#8B5CF6", "Выключен",
+                    animation=animation, phase=0.25,
+                )
+                self.assertNotEqual(first.tobytes(), second.tobytes())
+                self.assertEqual(Settings.from_dict({"mini_animation": animation}).mini_animation, animation)
 
 
 if __name__ == "__main__":

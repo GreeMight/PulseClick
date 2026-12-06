@@ -7,7 +7,7 @@ from .i18n import LANGUAGES
 from .surfaces import SurfaceLabel, SurfaceSwitch
 from .theme import (
     BORDER, FONT, GREEN, LAVENDER, MUTED, PANEL_ALT, PURPLE,
-    PURPLE_HOVER, ROW_HOVER, TEXT,
+    PURPLE_HOVER, ROW, ROW_HOVER, TEXT,
 )
 
 
@@ -68,7 +68,7 @@ def _scroll(app, tab):
     return frame
 
 
-def build_right_panel(app, right) -> None:
+def build_right_panel(app, right, hide_segmented: bool = False) -> None:
     app.section_tabs = ctk.CTkTabview(
         right, fg_color=app.panel_color, bg_color=app.panel_color,
         segmented_button_fg_color=PANEL_ALT,
@@ -82,19 +82,27 @@ def build_right_panel(app, right) -> None:
     app.section_tabs.pack(fill="both", expand=True, padx=8, pady=8)
     names = [
         app.t("tabs.profile"), app.t("tabs.settings"),
-        app.t("tabs.customization"), app.t("tabs.fishing"),
+        app.t("tabs.customization"), app.t("tabs.fishing"), app.t("tabs.battle"),
     ]
     for name in names:
         app.section_tabs.add(name)
-    app.section_tabs.set(names[0])
+    # add() already selects and grids the first tab. A redundant set() here
+    # schedules a delayed cleanup that can hide a tab selected during rebuild.
     _profile_tab(app, app.section_tabs.tab(names[0]))
     _settings_tab(app, app.section_tabs.tab(names[1]))
     _customization_tab(app, app.section_tabs.tab(names[2]))
     _fishing_tab(app, app.section_tabs.tab(names[3]))
+    _battle_tab(app, app.section_tabs.tab(names[4]))
     for name in names:
         tab = app.section_tabs.tab(name)
         tab.bind("<Map>", lambda _event: app._schedule_background_refresh(), add=True)
         tab.bind("<Configure>", lambda _event: app._schedule_background_refresh(), add=True)
+    if hide_segmented:
+        # CTkTabview.add() grids the segmented button again, so hide it only
+        # after every tab has been created.
+        app.section_tabs._segmented_button.grid_remove()
+        for row in (0, 1, 2):
+            app.section_tabs.grid_rowconfigure(row, weight=0, minsize=0)
     app._section_changed()
 
 
@@ -171,6 +179,8 @@ def _settings_tab(app, tab) -> None:
 def _customization_tab(app, tab) -> None:
     panel = _scroll(app, tab)
     _label(panel, app.t("custom.window_title"), 17, TEXT, True)
+    _label(panel, app.t("custom.ui_mode"), bold=True)
+    _option(panel, app.ui_mode_var, app.option_labels("ui_mode"), app._interface_mode_changed)
     app.window_image_caption = _label(panel, app.t("custom.window_default"), 10)
     _button(panel, app.t("custom.window_upload"), app._choose_window_image, primary=True)
     _button(panel, app.t("custom.window_reset"), app._reset_window_image)
@@ -203,6 +213,8 @@ def _customization_tab(app, tab) -> None:
     _option(panel, app.mini_style_var, app.option_labels("mini_style"), app._appearance_changed)
     _label(panel, app.t("custom.shape"), bold=True)
     _option(panel, app.mini_shape_var, app.option_labels("mini_shape"), app._appearance_changed)
+    _label(panel, app.t("custom.frame"), bold=True)
+    _option(panel, app.mini_frame_var, app.option_labels("mini_frame"), app._appearance_changed)
     _label(panel, app.t("custom.animation"), bold=True)
     _option(panel, app.mini_animation_var, app.option_labels("mini_animation"), app._appearance_changed)
     _label(panel, app.t("custom.accent"), bold=True)
@@ -257,6 +269,9 @@ def _fishing_tab(app, tab) -> None:
     app._setting_entry(panel, app.t("fishing.scan"), app.fishing_scan_var, padx=16)
     app._setting_entry(panel, app.t("fishing.cooldown"), app.fishing_cooldown_var, padx=16)
     app._setting_entry(panel, app.t("fishing.hold"), app.fishing_hold_var, padx=16)
+    _label(panel, app.t("fishing.confirmation"), bold=True)
+    _option(panel, app.fishing_confirm_var, ["1", "2", "3"], app._fishing_confirmations_changed)
+    _label(panel, app.t("fishing.confirmation_hint"), 10, LAVENDER)
     app.fishing_status_label = _label(panel, app.t("fishing.waiting"), 11)
     app.fishing_start_button = ctk.CTkButton(
         panel, text=app.t("fishing.start", key=app.settings.start_hotkey_name),
@@ -265,3 +280,62 @@ def _fishing_tab(app, tab) -> None:
         font=ctk.CTkFont(FONT, 14, "bold"), command=app._toggle_run,
     )
     app.fishing_start_button.pack(fill="x", padx=16, pady=(8, 16))
+
+
+
+def _battle_tab(app, tab) -> None:
+    panel = _scroll(app, tab)
+    _label(panel, app.t("battle.title"), 17, TEXT, True)
+    _label(panel, app.t("battle.hint"), 11)
+    app.battle_preview_boxes = {}
+    app.battle_choose_buttons = []
+    app.battle_clear_buttons = []
+    for kind in ("indicator", "auto"):
+        _label(panel, app.t(f"battle.{kind}_image"), 12, TEXT, True)
+        box = ctk.CTkFrame(
+            panel, height=68, fg_color=ROW, bg_color=app.panel_color, corner_radius=11,
+        )
+        box.pack(fill="x", padx=16, pady=(0, 7))
+        app.battle_preview_boxes[kind] = box
+        app.battle_choose_buttons.append(_button(
+            panel, app.t(f"battle.select_{kind}"),
+            lambda selected=kind: app._choose_battle_image(selected), primary=True,
+        ))
+        app.battle_clear_buttons.append(_button(
+            panel, app.t("battle.remove"),
+            lambda selected=kind: app._delete_battle_image(selected), height=30,
+        ))
+    app._refresh_battle_images()
+    _label(panel, app.t("battle.stable_hint"), 10, LAVENDER)
+
+    confidence_header = ctk.CTkFrame(panel, fg_color=app.panel_color, bg_color=app.panel_color)
+    confidence_header.pack(fill="x", padx=(16, 30), pady=(4, 4))
+    confidence_header.grid_columnconfigure(0, weight=1)
+    SurfaceLabel(
+        confidence_header, text=app.t("battle.confidence"), text_color=MUTED,
+        fg_color="transparent", bg_color=app.panel_color,
+        font=ctk.CTkFont(FONT, 12, "bold"),
+    ).grid(row=0, column=0, sticky="w")
+    app.battle_confidence_value = SurfaceLabel(
+        confidence_header, text=f"{app.battle_config.confidence}%", text_color=LAVENDER,
+        fg_color="transparent", bg_color=app.panel_color,
+        font=ctk.CTkFont(FONT, 12, "bold"), width=42, anchor="e",
+    )
+    app.battle_confidence_value.grid(row=0, column=1, sticky="e")
+    ctk.CTkSlider(
+        panel, from_=50, to=99, number_of_steps=49, variable=app.battle_confidence_var,
+        command=app._battle_confidence_changed, fg_color=PANEL_ALT, bg_color=app.panel_color,
+        progress_color=PURPLE, button_color=PURPLE, button_hover_color=PURPLE_HOVER,
+    ).pack(fill="x", padx=(16, 30), pady=(0, 12))
+    app._setting_entry(panel, app.t("battle.scan"), app.battle_scan_var, padx=16)
+    app._setting_entry(panel, app.t("battle.end_misses"), app.battle_end_misses_var, padx=16)
+    app._setting_entry(panel, app.t("battle.start_delay"), app.battle_start_delay_var, padx=16)
+    app._setting_entry(panel, app.t("battle.post_delay"), app.battle_post_delay_var, padx=16)
+    app.battle_status_label = _label(panel, app.t("battle.waiting"), 11)
+    app.battle_start_button = ctk.CTkButton(
+        panel, text=app.t("battle.start", key=app.settings.start_hotkey_name),
+        height=50, corner_radius=15, fg_color=PURPLE, bg_color=app.panel_color,
+        hover_color=PURPLE_HOVER, text_color="white",
+        font=ctk.CTkFont(FONT, 14, "bold"), command=app._toggle_run,
+    )
+    app.battle_start_button.pack(fill="x", padx=16, pady=(8, 16))

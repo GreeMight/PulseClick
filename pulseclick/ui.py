@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from PIL import Image, ImageOps
 
+from .battle_ui import BattleUIMixin
 from .capture_overlay import PointCaptureOverlay
 from .cursor_overlay import CursorOverlay
 from .cursor_service import CursorManager, cursor_file
@@ -18,6 +19,7 @@ from .i18n import LANGUAGES, translate
 from .key_editor import KeyActionEditor
 from .main_sections import build_right_panel
 from .mini import MiniWidget
+from .modern_ui import AURORA_BG, AURORA_PANEL, ModernUIMixin
 from .models import Action, FishingTarget, Profile
 from .native import GlobalHotkeyHook
 from .storage import default_profile_path, load_profile, save_profile
@@ -203,7 +205,7 @@ class ActionEditor(ctk.CTkToplevel):
         self.destroy()
 
 
-class PulseClickApp(ctk.CTk):
+class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
     def __init__(self) -> None:
         # Text labels sit directly on the composited window/panel artwork.
         # Only explicit badges (status, action icons) should paint a background.
@@ -217,6 +219,7 @@ class PulseClickApp(ctk.CTk):
         self.editor_open = False
         self._closing = False
         self._toast_after: str | None = None
+        self._tab_refresh_after: list[str] = []
         self._capture_active = False
         self._captured_batch: list[Action] = []
         self.capture_overlay: PointCaptureOverlay | None = None
@@ -227,6 +230,7 @@ class PulseClickApp(ctk.CTk):
         self.actions = profile.actions
         self.fishing_targets = profile.fishing_targets
         self.settings = profile.settings
+        self._init_battle(profile)
         self.active_mode = "actions"
         self.running_mode: str | None = None
         self._fishing_thumbnails = []
@@ -241,12 +245,14 @@ class PulseClickApp(ctk.CTk):
         self.mini_var = ctk.BooleanVar()
         self.mini_full_access_var = ctk.BooleanVar()
         self.language_var = ctk.StringVar()
+        self.ui_mode_var = ctk.StringVar()
         self.restore_window_var = ctk.BooleanVar()
         self.completion_toast_var = ctk.BooleanVar()
         self.window_opacity_var = ctk.DoubleVar()
         self.mini_style_var = ctk.StringVar()
         self.mini_interface_var = ctk.StringVar()
         self.mini_shape_var = ctk.StringVar()
+        self.mini_frame_var = ctk.StringVar()
         self.mini_animation_var = ctk.StringVar()
         self.mini_accent_var = ctk.StringVar()
         self.mini_size_var = ctk.StringVar()
@@ -258,6 +264,7 @@ class PulseClickApp(ctk.CTk):
         self.fishing_scan_var = ctk.StringVar()
         self.fishing_cooldown_var = ctk.StringVar()
         self.fishing_hold_var = ctk.StringVar()
+        self.fishing_confirm_var = ctk.StringVar()
         self._sync_settings_ui()
 
         # Worker and native-hook threads never call Tk directly. They only put
@@ -274,6 +281,7 @@ class PulseClickApp(ctk.CTk):
         self.engine.on_status = self._on_engine_status
         self.engine.on_progress = self._on_engine_progress
         self.engine.on_finished = self._on_engine_finished
+        self.engine.on_battle_progress = self._on_battle_progress
         self.engine.on_activity = self._engine_activity
         self.engine.translate = self.t
         self.hooks = GlobalHotkeyHook(self._hook_hotkey)
@@ -334,29 +342,46 @@ class PulseClickApp(ctk.CTk):
                 pass
         self._background_refresh_after = self.after(45, self._refresh_background_surfaces)
 
+    def _cancel_tab_refreshes(self) -> None:
+        for callback_id in self._tab_refresh_after:
+            try:
+                self.after_cancel(callback_id)
+            except Exception:
+                pass
+        self._tab_refresh_after.clear()
+
     def _calculated_panel_color(self) -> str:
-        # Widget colors stay stable; SurfaceCompositor supplies the actual
-        # opacity as pixels so nested canvases never create mismatched bands.
-        return PANEL
+        # SurfaceCompositor supplies the actual opacity as pixels so nested
+        # canvases never create mismatched bands.
+        return AURORA_PANEL if self.settings.ui_mode == "modern" else PANEL
 
     def _apply_panel_palette(self) -> None:
-        self.panel_color = PANEL
+        self.panel_color = self._calculated_panel_color()
 
     def _apply_window_background(self) -> None:
         """Load one root image; panels never receive crops of this artwork."""
         custom_path = Path(self.settings.window_image_path)
         use_custom = bool(self.settings.window_image_path) and custom_path.is_file()
-        background = custom_path if use_custom else resource_path("background.png")
-        if not background.exists() or not hasattr(self, "_background_label"):
+        if not hasattr(self, "_background_label"):
             return
         try:
-            with Image.open(background) as opened:
-                image = ImageOps.fit(
-                    opened.convert("RGB"), (1600, 1000),
-                    method=Image.Resampling.LANCZOS, centering=(0.5, 0.5),
-                )
             if use_custom:
-                image = Image.blend(image, Image.new("RGB", image.size, BG), 0.45)
+                background = custom_path
+            else:
+                background = resource_path("background.png")
+            if self.settings.ui_mode == "modern" and not use_custom:
+                image = self._modern_background()
+            else:
+                if not background.exists():
+                    return
+                with Image.open(background) as opened:
+                    image = ImageOps.fit(
+                        opened.convert("RGB"), (1600, 1000),
+                        method=Image.Resampling.LANCZOS, centering=(0.5, 0.5),
+                    )
+            if use_custom:
+                base_color = AURORA_BG if self.settings.ui_mode == "modern" else BG
+                image = Image.blend(image, Image.new("RGB", image.size, base_color), 0.45)
             self._background_source = image
             self._background_fit_cache = {}
             self._background_image_key = None
@@ -415,6 +440,9 @@ class PulseClickApp(ctk.CTk):
         self._schedule_background_refresh()
 
     def _build_ui(self) -> None:
+        if self.settings.ui_mode == "modern":
+            self._build_modern_ui()
+            return
         self._background_refresh_after = None
         self.panel_color = self._calculated_panel_color()
         self._surface_compositor = SurfaceCompositor(self)
@@ -423,6 +451,8 @@ class PulseClickApp(ctk.CTk):
         self._background_label.lower()
         self._apply_window_background()
         self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=0)
+        self.grid_columnconfigure(2, weight=0)
         self.grid_rowconfigure(1, weight=1)
 
         self.header = ctk.CTkFrame(self, fg_color=BG, bg_color=BG, height=82, corner_radius=0)
@@ -448,7 +478,7 @@ class PulseClickApp(ctk.CTk):
         SurfaceLabel(self.header, text="Кликай. Автоматически.", text_color=MUTED,
                      fg_color="transparent", bg_color=BG,
                      font=ctk.CTkFont(FONT, 11)).grid(row=1, column=1, sticky="nw")
-        SurfaceLabel(self.header, text="v1.6", text_color=MUTED,
+        SurfaceLabel(self.header, text="v2.1", text_color=MUTED,
                      fg_color="transparent", bg_color=BG,
                      font=ctk.CTkFont(FONT, 11, "bold")).grid(
             row=0, column=3, rowspan=2, sticky="e", padx=(0, 28),
@@ -548,15 +578,16 @@ class PulseClickApp(ctk.CTk):
         if not hasattr(self, "section_tabs"):
             return
         selected = self.section_tabs.get()
-        self.active_mode = "fishing" if selected == self.t("tabs.fishing") else "actions"
-        if hasattr(self, "start_button"):
-            self._set_running_ui(self.engine.is_running)
-        self.after_idle(self._refresh_background_surfaces)
-        self._schedule_background_refresh()
-        # CTkTabview removes the previously visible tab after 100 ms, and on
-        # Windows the new embedded scroll frame may become viewable even later.
-        self.after(160, self._refresh_background_surfaces)
-        self.after(400, self._refresh_background_surfaces)
+        self.active_mode = next((
+            mode for mode in ("fishing", "battle")
+            if selected == self.t(f"tabs.{mode}")
+        ), "actions")
+        self._sync_modern_navigation()
+        self._cancel_tab_refreshes()
+        self._tab_refresh_after.append(self.after_idle(self._refresh_background_surfaces))
+        # CTkTabview removes the previously visible tab after 100 ms. Keep one
+        # deferred verification pass instead of redrawing every surface 4 times.
+        self._tab_refresh_after.append(self.after(180, self._refresh_background_surfaces))
 
     def t(self, name: str, /, **values) -> str:
         return translate(self.settings.language, name, **values)
@@ -575,16 +606,26 @@ class PulseClickApp(ctk.CTk):
 
     def option_map(self, kind: str) -> dict[str, str]:
         codes = {
+            "ui_mode": {
+                "modern": "custom.ui_mode_modern", "classic": "custom.ui_mode_classic",
+            },
             "mini_style": {
                 "badge": "custom.style_badge", "orbit": "custom.style_orbit",
                 "capsule": "custom.style_capsule", "crystal": "custom.style_crystal",
                 "halo": "custom.style_halo", "comet": "custom.style_comet", "nova": "custom.style_nova",
+                "nebula": "custom.style_nebula", "dock": "custom.style_dock",
+                "quantum": "custom.style_quantum",
             },
             "mini_interface": {"classic": "mini.interface_classic", "radial": "mini.interface_radial"},
             "mini_shape": {"rounded": "custom.shape_rounded", "circle": "custom.shape_circle", "square": "custom.shape_square"},
+            "mini_frame": {
+                "solid": "custom.frame_solid", "double": "custom.frame_double",
+                "corners": "custom.frame_corners", "dash": "custom.frame_dash",
+            },
             "mini_animation": {
                 "none": "custom.anim_none", "pulse": "custom.anim_pulse", "glow": "custom.anim_glow",
                 "flow": "custom.anim_flow", "chase": "custom.anim_chase", "rainbow": "custom.anim_rainbow",
+                "breathe": "custom.anim_breathe", "spark": "custom.anim_spark", "wave": "custom.anim_wave",
             },
             "cursor_style": {"arrow": "cursor.arrow", "crosshair": "cursor.crosshair", "circle": "cursor.circle", "diamond": "cursor.diamond", "custom": "cursor.custom"},
             "color": {
@@ -612,6 +653,7 @@ class PulseClickApp(ctk.CTk):
             return
         previous_mode = self.active_mode
         self.settings.language = language
+        self._cancel_tab_refreshes()
         self._sync_settings_ui()
         self.title(self.t("app.title"))
         show_mini = bool(self.settings.mini_widget_enabled)
@@ -625,12 +667,45 @@ class PulseClickApp(ctk.CTk):
         self._refresh_actions()
         self._refresh_fishing_targets()
         self._refresh_mini_image_caption()
-        self.section_tabs.set(self.t("tabs.fishing" if previous_mode == "fishing" else "tabs.profile"))
+        previous_tab = previous_mode if previous_mode in {"fishing", "battle"} else "profile"
+        self.section_tabs.set(self.t(f"tabs.{previous_tab}"))
         self._section_changed()
         self.mini_widget = MiniWidget(self)
         if show_mini:
             self.after(60, self.mini_widget.show)
         self._set_running_ui(self.engine.is_running)
+        self._autosave()
+
+    def _interface_mode_changed(self, *_args) -> None:
+        mode = self.option_code("ui_mode", self.ui_mode_var.get())
+        if mode == self.settings.ui_mode:
+            return
+        if self.engine.is_running:
+            self.ui_mode_var.set(self.option_label("ui_mode", self.settings.ui_mode))
+            self.toast(self.t("error.stop_first"), error=True)
+            return
+        previous_tab = self.section_tabs.get()
+        self.settings.ui_mode = mode
+        self._cancel_tab_refreshes()
+        show_mini = bool(self.settings.mini_widget_enabled)
+        if self.mini_widget:
+            old_mini, self.mini_widget = self.mini_widget, None
+            old_mini.destroy()
+        for child in self.winfo_children():
+            child.destroy()
+        self.configure(fg_color=AURORA_BG if mode == "modern" else BG)
+        self._build_ui()
+        self._cycle_mode_changed()
+        self._refresh_actions()
+        self._refresh_fishing_targets()
+        self._refresh_mini_image_caption()
+        if previous_tab in self.section_tabs._tab_dict:
+            self.section_tabs.set(previous_tab)
+        self._section_changed()
+        self.mini_widget = MiniWidget(self)
+        if show_mini:
+            self.after(60, self.mini_widget.show)
+        self._set_running_ui(False)
         self._autosave()
 
     def _general_settings_changed(self, *_args) -> None:
@@ -699,11 +774,20 @@ class PulseClickApp(ctk.CTk):
         self._autosave()
         self.toast(self.t("status.window_image_reset"))
 
-    def _appearance_changed(self, *_args) -> None:
-        previous_interface = self.settings.mini_interface
+    def _appearance_changed(self, *_args, force_mini: bool = False, force_cursor: bool = False) -> None:
+        previous_mini = (
+            self.settings.mini_style, self.settings.mini_interface, self.settings.mini_shape,
+            self.settings.mini_frame, self.settings.mini_animation, self.settings.mini_accent,
+            self.settings.mini_size, self.settings.mini_image_path,
+        )
+        previous_cursor = (
+            self.settings.cursor_enabled, self.settings.cursor_style,
+            self.settings.cursor_color, self.settings.cursor_size, self.settings.cursor_custom_path,
+        )
         self.settings.mini_style = self.option_code("mini_style", self.mini_style_var.get())
         self.settings.mini_interface = self.option_code("mini_interface", self.mini_interface_var.get())
         self.settings.mini_shape = self.option_code("mini_shape", self.mini_shape_var.get())
+        self.settings.mini_frame = self.option_code("mini_frame", self.mini_frame_var.get())
         self.settings.mini_animation = self.option_code("mini_animation", self.mini_animation_var.get())
         self.settings.mini_accent = self.option_code("color", self.mini_accent_var.get())
         self.settings.mini_size = int(self.mini_size_var.get())
@@ -711,27 +795,39 @@ class PulseClickApp(ctk.CTk):
         self.settings.cursor_style = self.option_code("cursor_style", self.cursor_style_var.get())
         self.settings.cursor_color = self.option_code("color", self.cursor_color_var.get())
         self.settings.cursor_size = int(self.cursor_size_var.get())
-        if self.mini_widget:
-            if previous_interface != self.settings.mini_interface:
+        current_mini = (
+            self.settings.mini_style, self.settings.mini_interface, self.settings.mini_shape,
+            self.settings.mini_frame, self.settings.mini_animation, self.settings.mini_accent,
+            self.settings.mini_size, self.settings.mini_image_path,
+        )
+        current_cursor = (
+            self.settings.cursor_enabled, self.settings.cursor_style,
+            self.settings.cursor_color, self.settings.cursor_size, self.settings.cursor_custom_path,
+        )
+        mini_changed = force_mini or current_mini != previous_mini
+        if self.mini_widget and mini_changed:
+            if previous_mini[1] != self.settings.mini_interface:
                 self.mini_widget.close_panel()
             self.mini_widget.apply_appearance()
             if self.mini_widget.radial_panel is not None:
                 self.mini_widget.radial_panel.refresh()
-        visual_ready = self.cursor_overlay.apply(self.settings) if self.settings.cursor_enabled else True
-        cursor_active = self.engine.is_running and self.settings.cursor_enabled and visual_ready
-        if cursor_active:
-            self.cursor_overlay.start()
-            if self.cursor_manager.apply(self.settings) is False:
-                self.toast(self.t("error.cursor"), error=True)
-        else:
-            # The custom pointer is valid only during an active run. Restoring
-            # here also fixes a pointer left behind by an interrupted last run.
-            self.cursor_overlay.stop()
-            self.cursor_manager.restore()
-            if self.engine.is_running and self.settings.cursor_enabled and not visual_ready:
-                self.toast(self.t("error.cursor"), error=True)
-        self._sync_tk_cursor()
-        self._refresh_mini_image_caption()
+        if force_cursor or current_cursor != previous_cursor:
+            visual_ready = self.cursor_overlay.apply(self.settings) if self.settings.cursor_enabled else True
+            cursor_active = self.engine.is_running and self.settings.cursor_enabled and visual_ready
+            if cursor_active:
+                self.cursor_overlay.start()
+                if self.cursor_manager.apply(self.settings) is False:
+                    self.toast(self.t("error.cursor"), error=True)
+            else:
+                # The custom pointer is valid only during an active run. Restoring
+                # here also fixes a pointer left behind by an interrupted last run.
+                self.cursor_overlay.stop()
+                self.cursor_manager.restore()
+                if self.engine.is_running and self.settings.cursor_enabled and not visual_ready:
+                    self.toast(self.t("error.cursor"), error=True)
+            self._sync_tk_cursor()
+        if mini_changed:
+            self._refresh_mini_image_caption()
         self._autosave()
 
     def _cursor_widgets(self):
@@ -811,12 +907,12 @@ class PulseClickApp(ctk.CTk):
             self.toast(self.t("error.image"), error=True)
             return
         self.settings.mini_image_path = str(destination)
-        self._appearance_changed()
+        self._appearance_changed(force_mini=True)
         self.toast(self.t("status.mini_image"))
 
     def _reset_mini_image(self) -> None:
         self.settings.mini_image_path = ""
-        self._appearance_changed()
+        self._appearance_changed(force_mini=True)
 
     def _choose_cursor_image(self) -> None:
         path = filedialog.askopenfilename(parent=self, title=self.t("cursor.upload"),
@@ -834,7 +930,7 @@ class PulseClickApp(ctk.CTk):
         self.settings.cursor_custom_path = str(destination)
         self.settings.cursor_style = "custom"
         self.cursor_style_var.set(self.option_label("cursor_style", "custom"))
-        self._appearance_changed()
+        self._appearance_changed(force_cursor=True)
         self.toast(self.t("status.cursor_image"))
 
     def _copy_asset(self, source: str, prefix: str) -> Path:
@@ -866,12 +962,14 @@ class PulseClickApp(ctk.CTk):
         self.mini_var.set(self.settings.mini_widget_enabled)
         self.mini_full_access_var.set(self.settings.mini_full_access)
         self.language_var.set(LANGUAGES[self.settings.language])
+        self.ui_mode_var.set(self.option_label("ui_mode", self.settings.ui_mode))
         self.restore_window_var.set(self.settings.restore_window_on_stop)
         self.completion_toast_var.set(self.settings.completion_toast)
         self.window_opacity_var.set(self.settings.window_opacity)
         self.mini_style_var.set(self.option_label("mini_style", self.settings.mini_style))
         self.mini_interface_var.set(self.option_label("mini_interface", self.settings.mini_interface))
         self.mini_shape_var.set(self.option_label("mini_shape", self.settings.mini_shape))
+        self.mini_frame_var.set(self.option_label("mini_frame", self.settings.mini_frame))
         self.mini_animation_var.set(self.option_label("mini_animation", self.settings.mini_animation))
         self.mini_accent_var.set(self.option_label("color", self.settings.mini_accent))
         self.mini_size_var.set(str(self.settings.mini_size))
@@ -883,6 +981,8 @@ class PulseClickApp(ctk.CTk):
         self.fishing_scan_var.set(str(self.settings.fishing_scan_ms))
         self.fishing_cooldown_var.set(str(self.settings.fishing_cooldown_ms))
         self.fishing_hold_var.set(str(self.settings.fishing_hold_ms))
+        self.fishing_confirm_var.set(str(self.settings.fishing_confirmations))
+        self._sync_battle_settings_ui()
 
     def _fishing_confidence_changed(self, value=None) -> None:
         raw_value = self.fishing_confidence_var.get() if value is None else value
@@ -891,19 +991,28 @@ class PulseClickApp(ctk.CTk):
             self.fishing_confidence_value.configure(text=f"{self.settings.fishing_confidence}%")
         self._schedule_autosave()
 
+    def _fishing_confirmations_changed(self, *_args) -> None:
+        self.settings.fishing_confirmations = max(1, min(3, int(self.fishing_confirm_var.get())))
+        self._schedule_autosave()
+
     def _apply_fishing_settings_from_ui(self) -> None:
         try:
             scan = int(self.fishing_scan_var.get().strip())
             cooldown = int(self.fishing_cooldown_var.get().strip())
             hold = int(self.fishing_hold_var.get().strip())
+            confirmations = int(self.fishing_confirm_var.get().strip())
         except ValueError as exc:
             raise ValueError(self.t("error.fishing_numbers")) from exc
-        if not 100 <= scan <= 10000 or not 0 <= cooldown <= 60000 or not 0 <= hold <= 5000:
+        if (
+            not 100 <= scan <= 10000 or not 0 <= cooldown <= 60000
+            or not 0 <= hold <= 5000 or not 1 <= confirmations <= 3
+        ):
             raise ValueError(self.t("error.fishing_numbers"))
         self._fishing_confidence_changed()
         self.settings.fishing_scan_ms = scan
         self.settings.fishing_cooldown_ms = cooldown
         self.settings.fishing_hold_ms = hold
+        self.settings.fishing_confirmations = confirmations
 
     def _refresh_hotkey_ui(self) -> None:
         capture = self.settings.capture_hotkey_name
@@ -915,6 +1024,8 @@ class PulseClickApp(ctk.CTk):
             self.start_button.configure(text=self.t("run.start", key=start))
         if hasattr(self, "fishing_start_button") and not self.engine.is_running:
             self.fishing_start_button.configure(text=self.t("fishing.start", key=start))
+        if hasattr(self, "battle_start_button") and not self.engine.is_running:
+            self.battle_start_button.configure(text=self.t("battle.start", key=start))
         if hasattr(self, "hotkeys_label"):
             self.hotkeys_label.configure(text=self.t("footer.hotkeys", capture=capture, start=start, stop=stop))
         if self.mini_widget:
@@ -974,6 +1085,7 @@ class PulseClickApp(ctk.CTk):
         for index, action in enumerate(self.actions):
             self._action_row(index, action)
         self._update_summary()
+        self._apply_dynamic_theme(self.actions_scroll)
 
     def _action_row(self, index: int, action: Action) -> None:
         row = ctk.CTkFrame(self.actions_scroll, fg_color=ROW, bg_color="#100A22",
@@ -1220,9 +1332,18 @@ class PulseClickApp(ctk.CTk):
                 fg_color=PURPLE, bg_color=ROW, hover_color=PURPLE_HOVER, border_color=BORDER,
                 command=lambda item=target, var=enabled_var: self._toggle_fishing_target(item, var.get()),
             ).grid(row=0, column=0, padx=(8, 4), pady=12)
+            dimensions = ""
             try:
                 with Image.open(target.path) as opened:
-                    preview = ImageOps.fit(opened.convert("RGB"), (46, 46), method=Image.Resampling.LANCZOS)
+                    source = opened.convert("RGBA")
+                    dimensions = f"{opened.width} × {opened.height} px"
+                    contained = ImageOps.contain(source, (46, 46), method=Image.Resampling.LANCZOS)
+                    preview = Image.new("RGBA", (46, 46), (12, 21, 37, 255))
+                    preview.paste(
+                        contained,
+                        ((46 - contained.width) // 2, (46 - contained.height) // 2),
+                        contained,
+                    )
                 thumbnail = ctk.CTkImage(preview, preview, size=(46, 46))
                 self._fishing_thumbnails.append(thumbnail)
                 SurfaceLabel(row, text="", image=thumbnail, width=46, height=46,
@@ -1231,11 +1352,12 @@ class PulseClickApp(ctk.CTk):
                 SurfaceLabel(row, text="?", width=46, height=46, text_color=RED,
                              fg_color="transparent", bg_color=ROW).grid(row=0, column=1, padx=4)
             name = target.name or Path(target.path).name
+            short_name = name if len(name) <= 25 else name[:22] + "…"
             SurfaceLabel(
-                row, text=name if len(name) <= 30 else name[:27] + "…",
-                text_color=TEXT if target.enabled else MUTED, anchor="w",
+                row, text=short_name + (f"\n{dimensions}" if dimensions else ""),
+                text_color=TEXT if target.enabled else MUTED, anchor="w", justify="left",
                 fg_color="transparent", bg_color=ROW,
-                font=ctk.CTkFont(FONT, 11, "bold"),
+                font=ctk.CTkFont(FONT, 10, "bold"),
             ).grid(row=0, column=2, sticky="ew", padx=5)
             ctk.CTkButton(
                 row, text="×", width=30, height=32, fg_color="transparent", bg_color=ROW,
@@ -1243,6 +1365,7 @@ class PulseClickApp(ctk.CTk):
                 font=ctk.CTkFont(FONT, 15, "bold"),
                 command=lambda item=target: self._delete_fishing_target(item),
             ).grid(row=0, column=3, padx=(2, 7))
+        self._apply_dynamic_theme(self.fishing_scroll)
 
     def _toggle_fishing_target(self, target: FishingTarget, enabled: bool) -> None:
         if self.engine.is_running:
@@ -1308,6 +1431,8 @@ class PulseClickApp(ctk.CTk):
             self.engine.stop()
         elif self.active_mode == "fishing":
             self._start_fishing()
+        elif self.active_mode == "battle":
+            self._start_battle()
         else:
             self._start_run()
 
@@ -1371,6 +1496,7 @@ class PulseClickApp(ctk.CTk):
         self.clear_actions_button.configure(state=state)
         actions_running = running and self.running_mode == "actions"
         fishing_running = running and self.running_mode == "fishing"
+        battle_running = running and self.running_mode == "battle"
         self.start_button.configure(
             text=self.t("run.stop" if actions_running else "run.start", key=self.settings.start_hotkey_name),
             fg_color=RED if actions_running else PURPLE,
@@ -1385,10 +1511,20 @@ class PulseClickApp(ctk.CTk):
                 hover_color=RED_HOVER if fishing_running else PURPLE_HOVER,
                 state="normal" if not running or fishing_running else "disabled",
             )
+        if hasattr(self, "battle_start_button"):
+            for button in self.battle_choose_buttons + self.battle_clear_buttons:
+                button.configure(state=state)
+            self.battle_start_button.configure(
+                text=self.t("battle.stop" if battle_running else "battle.start", key=self.settings.start_hotkey_name),
+                fg_color=RED if battle_running else PURPLE,
+                hover_color=RED_HOVER if battle_running else PURPLE_HOVER,
+                state="normal" if not running or battle_running else "disabled",
+            )
         if running:
             self.status_badge.configure(text=self.t("run.running"), text_color=CYAN, fg_color="#183345")
         else:
             self.status_badge.configure(text=self.t("run.ready"), text_color=GREEN, fg_color="#17332E")
+        self._apply_dynamic_theme(self.right_panel)
         if self.mini_widget:
             self.mini_widget.set_running(running)
 
@@ -1405,6 +1541,8 @@ class PulseClickApp(ctk.CTk):
             self.status_label.configure(text=text)
             if self.running_mode == "fishing" and hasattr(self, "fishing_status_label"):
                 self.fishing_status_label.configure(text=text)
+            if self.running_mode == "battle" and hasattr(self, "battle_status_label"):
+                self.battle_status_label.configure(text=text)
 
     def _on_engine_progress(self, completed: int, total: int | None, cycle: int, action_name: str) -> None:
         if self._closing:
@@ -1413,6 +1551,8 @@ class PulseClickApp(ctk.CTk):
             self.progress_label.configure(text=self.t("fishing.clicks", count=completed))
             return
         self.current_action_label.configure(text=self.t("progress.current", name=action_name))
+        if self.running_mode == "battle":
+            return
         if total:
             self.progressbar.set(min(1.0, completed / total))
             self.progress_label.configure(text=self.t("progress.finite", completed=completed, total=total, cycle=cycle))
@@ -1432,6 +1572,8 @@ class PulseClickApp(ctk.CTk):
         self.current_action_label.configure(text=self.t("run.waiting"))
         if finished_mode == "fishing" and hasattr(self, "fishing_status_label"):
             self.fishing_status_label.configure(text=self.t("fishing.clicks", count=completed))
+        if finished_mode == "battle" and hasattr(self, "battle_status_label"):
+            self.battle_status_label.configure(text=self.t("battle.waiting"))
         if error:
             self._last_engine_error = error
             self.status_label.configure(text=self.t("error.execution"))
@@ -1564,6 +1706,7 @@ class PulseClickApp(ctk.CTk):
         self.actions = profile.actions
         self.fishing_targets = profile.fishing_targets
         self.settings = profile.settings
+        self.battle_config = profile.battle_config
         if self.settings.language != previous_language:
             language = self.settings.language
             self.settings.language = previous_language
@@ -1574,6 +1717,7 @@ class PulseClickApp(ctk.CTk):
             self._refresh_hotkey_ui()
             self._refresh_actions()
             self._refresh_fishing_targets()
+            self._refresh_battle_images()
             self._set_mini_enabled(self.settings.mini_widget_enabled)
             self._apply_window_background()
             self._apply_window_opacity()
@@ -1584,6 +1728,7 @@ class PulseClickApp(ctk.CTk):
         try:
             self._apply_settings_from_ui()
             self._apply_fishing_settings_from_ui()
+            self._apply_battle_settings_from_ui()
         except ValueError as exc:
             self.toast(str(exc), error=True)
             return
@@ -1594,7 +1739,9 @@ class PulseClickApp(ctk.CTk):
         if not path:
             return
         try:
-            save_profile(Profile(self.actions, self.settings, self.fishing_targets), Path(path))
+            save_profile(Profile(
+                self.actions, self.settings, self.fishing_targets, self.battle_config,
+            ), Path(path))
             self.toast(self.t("status.profile_saved"))
         except OSError as exc:
             self.toast(self.t("error.save", error=exc), error=True)
@@ -1608,7 +1755,9 @@ class PulseClickApp(ctk.CTk):
                 pass
             self._autosave_after = None
         try:
-            save_profile(Profile(self.actions, self.settings, self.fishing_targets), default_profile_path())
+            save_profile(Profile(
+                self.actions, self.settings, self.fishing_targets, self.battle_config,
+            ), default_profile_path())
         except OSError:
             pass
 
@@ -1631,6 +1780,7 @@ class PulseClickApp(ctk.CTk):
         if self._closing:
             return
         self._closing = True
+        self._cancel_tab_refreshes()
         for attribute in (
             "_ui_drain_after", "_background_refresh_after",
             "_toast_after", "_autosave_after",
@@ -1653,9 +1803,18 @@ class PulseClickApp(ctk.CTk):
         try:
             self._apply_settings_from_ui()
             self._apply_fishing_settings_from_ui()
+            self._apply_battle_settings_from_ui()
         except ValueError:
             pass
         self._autosave()
         self.engine.wait(1.0)
         self.cursor_overlay.close()
+        # CustomTkinter's appearance/DPI trackers also use delayed callbacks.
+        # Cancel every remaining timer in this interpreter before destroying it,
+        # so no stale command can fire in a subsequently created window.
+        try:
+            for callback_id in self.tk.call("after", "info"):
+                self.after_cancel(callback_id)
+        except Exception:
+            pass
         self.destroy()

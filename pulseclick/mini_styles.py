@@ -11,7 +11,11 @@ import math
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
-MINI_STYLES = ("orbit", "capsule", "crystal", "halo", "comet", "nova")
+MINI_STYLES = (
+    "orbit", "capsule", "crystal", "halo", "comet", "nova",
+    "nebula", "dock", "quantum",
+)
+MINI_FRAMES = ("solid", "double", "corners", "dash")
 BASE_WIDTH = 306
 BASE_HEIGHT = 104
 
@@ -27,12 +31,7 @@ def mini_dimensions(size: int, style: str) -> tuple[int, int]:
 
 
 def flatten_mini_transparency(image: Image.Image) -> Image.Image:
-    """Use the binary transparency supported by Windows ``transparentcolor``.
-
-    Semi-transparent glow pixels are blended by Tk against a nearly black
-    background and become a visible halo. Keep only solid pixels and give every
-    cut-out pixel the exact RGB value used by the native transparency key.
-    """
+    """Use the binary transparency supported by Windows ``transparentcolor``."""
     image = image.convert("RGBA")
     alpha = image.getchannel("A").point(lambda value: 255 if value >= 128 else 0)
     cutout = Image.new("RGB", image.size, (1, 2, 3))
@@ -88,18 +87,40 @@ def _ellipse_path(bounds):
              cy + math.sin(index * math.tau / 128) * ry) for index in range(129)]
 
 
-def _wide_outline_paths(style):
+def _wide_outline_paths(style, inset=0):
     if style == "crystal":
-        return [_dense_path([(0, 52), (28, 12), (278, 12), (306, 52),
-                             (278, 92), (28, 92)])]
+        return [_dense_path([
+            (inset, 52), (28 + inset, 12 + inset), (278 - inset, 12 + inset),
+            (306 - inset, 52), (278 - inset, 92 - inset), (28 + inset, 92 - inset),
+        ])]
     specs = {
         "orbit": [((73, 26, 298, 92), 12), ((14, 4, 94, 84), 40)],
         "capsule": [((4, 14, 302, 90), 38)],
         "halo": [((87, 24, 302, 88), 32)],
         "comet": [((56, 24, 302, 88), 9)],
         "nova": [((14, 12, 300, 92), 16), ((25, 20, 89, 84), 12)],
+        "nebula": [((82, 18, 300, 90), 24), ((12, 10, 92, 90), 40)],
+        "dock": [((10, 22, 300, 90), 18)],
+        "quantum": [((70, 16, 300, 92), 12), ((12, 12, 94, 92), 22)],
     }
-    return [_rounded_path(bounds, radius) for bounds, radius in specs.get(style, [])]
+    paths = []
+    for bounds, radius in specs.get(style, []):
+        x1, y1, x2, y2 = bounds
+        paths.append(_rounded_path(
+            (x1 + inset, y1 + inset, x2 - inset, y2 - inset),
+            max(2, radius - inset),
+        ))
+    return paths
+
+
+def _badge_outline_paths(size, shape, inset=0):
+    bounds = (1 + inset, 1 + inset, size - 2 - inset, size - 2 - inset)
+    if shape == "circle":
+        return [_ellipse_path(bounds)]
+    if shape == "rounded":
+        return [_rounded_path(bounds, max(4, max(12, size // 3) - inset))]
+    x1, y1, x2, y2 = bounds
+    return [_dense_path([(x1, y1), (x2, y1), (x2, y2), (x1, y2)])]
 
 
 def _palette_color(palette, position):
@@ -110,7 +131,7 @@ def _palette_color(palette, position):
 
 
 def _draw_animated_paths(image, paths, accent, animation, phase, scale):
-    if animation not in {"flow", "chase", "rainbow"}:
+    if animation not in {"flow", "chase", "rainbow", "spark", "wave"}:
         return
     draw = ImageDraw.Draw(image)
     s = lambda value: int(round(value * scale))
@@ -120,23 +141,78 @@ def _draw_animated_paths(image, paths, accent, animation, phase, scale):
         count = len(points) - 1
         if count < 2:
             continue
-        if animation == "chase":
-            draw.line([(s(x), s(y)) for x, y in points], fill=accent, width=s(2), joint="curve")
-            for offset, color in ((0.0, accent), (0.5, "#67E8F9")):
+        if animation in {"chase", "spark"}:
+            draw.line([(s(x), s(y)) for x, y in points], fill=accent, width=s(1), joint="curve")
+            offsets = ((0.0, accent), (0.5, "#67E8F9")) if animation == "chase" else (
+                (0.0, "#F6F0FF"), (0.33, accent), (0.66, "#67E8F9"),
+            )
+            reach = 8 if animation == "chase" else 3
+            for offset, color in offsets:
                 center = int((phase + offset) % 1.0 * count)
-                segment = [points[(center + index) % count] for index in range(-8, 9)]
+                segment = [points[(center + index) % count] for index in range(-reach, reach + 1)]
                 draw.line([(s(x), s(y)) for x, y in segment], fill=color, width=s(3), joint="curve")
                 x, y = points[center]
-                draw.ellipse((s(x - 3), s(y - 3), s(x + 3), s(y + 3)), fill="#F6F0FF")
+                radius = 3 if animation == "chase" else 2
+                draw.ellipse((s(x - radius), s(y - radius), s(x + radius), s(y + radius)), fill="#F6F0FF")
             continue
         for index in range(count):
             if animation == "flow":
                 color = flow[(index // 4 + int(phase * count / 4)) % len(flow)]
+            elif animation == "wave":
+                brightness = (math.sin((index / count - phase) * math.tau) + 1) / 2
+                color = _mix(accent, "#F6F0FF", brightness * 0.72)
             else:
                 color = _palette_color(rainbow, phase + index / count)
             draw.line((s(points[index][0]), s(points[index][1]),
                        s(points[index + 1][0]), s(points[index + 1][1])),
                       fill=color, width=s(2))
+
+
+def _draw_frame_paths(image, paths, inner_paths, accent, frame, scale):
+    if frame == "solid":
+        return
+    draw = ImageDraw.Draw(image)
+    s = lambda value: int(round(value * scale))
+    if frame == "double":
+        for points in inner_paths:
+            draw.line(
+                [(s(x), s(y)) for x, y in points],
+                fill=_mix(accent, "#FFFFFF", 0.38), width=s(1), joint="curve",
+            )
+        return
+    for points in paths:
+        count = len(points) - 1
+        if count < 2:
+            continue
+        if frame == "dash":
+            for index in range(count):
+                if (index // 2) % 2 == 0:
+                    draw.line((s(points[index][0]), s(points[index][1]),
+                               s(points[index + 1][0]), s(points[index + 1][1])),
+                              fill=accent, width=s(2))
+            continue
+        if frame == "corners":
+            for corner in range(4):
+                center = round(corner * count / 4)
+                segment = [points[(center + index) % count] for index in range(-4, 6)]
+                draw.line(
+                    [(s(x), s(y)) for x, y in segment],
+                    fill=_mix(accent, "#FFFFFF", 0.30), width=s(3), joint="curve",
+                )
+
+
+def draw_badge_frame(image, size, shape, accent, frame, scale=4):
+    _draw_frame_paths(
+        image, _badge_outline_paths(size, shape), _badge_outline_paths(size, shape, 4),
+        accent, frame, scale,
+    )
+
+
+def draw_wide_frame(image, style, accent, frame, scale=3):
+    _draw_frame_paths(
+        image, _wide_outline_paths(style), _wide_outline_paths(style, 4),
+        accent, frame, scale,
+    )
 
 
 def draw_badge_animation(image, size, shape, accent, animation, phase):
@@ -170,31 +246,35 @@ def render_mini_widget(
     running: bool = False,
     animation: str = "none",
     phase: float = 0.0,
+    frame: str = "solid",
 ) -> Image.Image:
-    """Render one of six wide launchers at the geometry used by the profile."""
+    """Render one of nine wide launchers at the geometry used by the profile."""
     if style not in MINI_STYLES:
         raise ValueError(f"Unknown mini-widget style: {style}")
+    if frame not in MINI_FRAMES:
+        frame = "solid"
     width, height = mini_dimensions(size, style)
     scale = 3
     s = lambda value: int(round(value * scale))
     box = lambda values: tuple(s(value) for value in values)
     image = Image.new("RGBA", (BASE_WIDTH * scale, BASE_HEIGHT * scale), (0, 0, 0, 0))
     wave = max(0.0, min(1.0, phase))
-    edge = _mix(accent, "#FFFFFF", wave * 0.42) if animation == "pulse" else accent
-    line_width = s(1 + (round(wave * 2) if animation == "pulse" else 1))
+    edge = _mix(accent, "#FFFFFF", wave * 0.42) if animation in {"pulse", "breathe"} else accent
+    line_width = s(1 + (round(wave * 2) if animation in {"pulse", "breathe"} else 1))
+    base_edge = _mix(edge, "#17102D", 0.58) if frame in {"corners", "dash"} else edge
     panel = (15, 10, 37, 244)
     white = (248, 246, 255, 255)
     muted = (166, 157, 190, 255)
     green = (98, 245, 182, 255)
 
-    # Small deterministic stars keep the artwork legible without external assets.
     stars = ImageDraw.Draw(image)
     for x, y, radius in ((108, 14, 1), (287, 13, 1), (19, 91, 1), (282, 94, 1)):
         stars.ellipse(box((x - radius, y - radius, x + radius, y + radius)), fill=_color(edge, 150))
 
-    def shape(kind, coordinates, fill=panel, outline=edge, width_px=1, radius=12, glow=7):
+    def shape(kind, coordinates, fill=panel, outline=None, width_px=1, radius=12, glow=7):
         layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(layer)
+        outline = base_edge if outline is None else outline
         args = {"fill": fill, "outline": outline, "width": max(1, line_width if width_px == 1 else s(width_px))}
         if kind == "rounded":
             draw.rounded_rectangle(box(coordinates), radius=s(radius), **args)
@@ -203,8 +283,6 @@ def render_mini_widget(
         elif kind == "polygon":
             draw.polygon([tuple(s(v) for v in point) for point in coordinates], fill=fill)
             draw.line([tuple(s(v) for v in point) for point in coordinates + [coordinates[0]]], fill=outline, width=args["width"], joint="curve")
-        # Soft outer glow is intentionally omitted: Tk's binary transparency
-        # turns those translucent pixels into a dark band on Windows.
         image.alpha_composite(layer)
 
     def text(x, y, value, font_size=12, color=white, bold=False, anchor=None):
@@ -247,15 +325,13 @@ def render_mini_widget(
         text(x + 12, y + 22, status, 10, green if running else muted)
 
     def action(x=215, y=31):
-        shape("ellipse", (x, y, x + 40, y + 40), fill=(38, 23, 75, 230), width_px=1, glow=3)
-        # A geometric play symbol stays clear at small sizes.
+        shape("ellipse", (x, y, x + 40, y + 40), fill=(38, 23, 75, 230), outline=edge, width_px=1)
         ImageDraw.Draw(image).polygon(
             [(s(x + 16), s(y + 11)), (s(x + 29), s(y + 20)), (s(x + 16), s(y + 29))],
             fill=white,
         )
 
     def gear(x, y):
-        # Draw the icon geometrically: the default UI font has no gear glyph.
         draw = ImageDraw.Draw(image)
         for index in range(8):
             angle = index * math.tau / 8
@@ -266,12 +342,12 @@ def render_mini_widget(
         draw.ellipse(box((x - 1.5, y - 1.5, x + 1.5, y + 1.5)), fill=muted)
 
     def led(x, y):
-        shape("ellipse", (x - 4, y - 4, x + 4, y + 4), fill=green, outline=green, glow=5)
+        shape("ellipse", (x - 4, y - 4, x + 4, y + 4), fill=green, outline=green)
 
     if style == "orbit":
         shape("rounded", (73, 26, 298, 92), radius=12)
-        shape("ellipse", (2, 35, 114, 69), fill=(0, 0, 0, 0), width_px=2, glow=4)
-        shape("ellipse", (14, 4, 94, 84), fill=(18, 12, 48, 250), radius=40, glow=8)
+        shape("ellipse", (2, 35, 114, 69), fill=(0, 0, 0, 0), outline=edge, width_px=2)
+        shape("ellipse", (14, 4, 94, 84), fill=(18, 12, 48, 250), radius=40)
         emblem((27, 17, 81, 71))
         copy(112, 34)
         gear(278, 72)
@@ -283,15 +359,15 @@ def render_mini_widget(
         action()
         gear(278, 51)
     elif style == "crystal":
-        shape("polygon", [(0, 52), (28, 12), (278, 12), (306, 52), (278, 92), (28, 92)], glow=7)
-        shape("polygon", [(50, 14), (84, 48), (50, 82), (16, 48)], fill=(33, 20, 68, 250), glow=7)
+        shape("polygon", [(0, 52), (28, 12), (278, 12), (306, 52), (278, 92), (28, 92)])
+        shape("polygon", [(50, 14), (84, 48), (50, 82), (16, 48)], fill=(33, 20, 68, 250))
         emblem((29, 27, 71, 69), "diamond")
         copy(102, 28)
         action(207, 31)
         gear(278, 51)
     elif style == "halo":
         shape("rounded", (87, 24, 302, 88), radius=32)
-        shape("ellipse", (10, 6, 90, 86), fill=(15, 10, 39, 255), width_px=2, glow=8)
+        shape("ellipse", (10, 6, 90, 86), fill=(15, 10, 39, 255), outline=edge, width_px=2)
         arc = ImageDraw.Draw(image)
         arc.arc(box((14, 10, 86, 82)), start=195, end=350, fill=_color(edge), width=s(4))
         arc.arc(box((14, 10, 86, 82)), start=15, end=128, fill=(103, 232, 249, 255), width=s(3))
@@ -315,12 +391,43 @@ def render_mini_widget(
         gear(278, 51)
     elif style == "nova":
         shape("rounded", (14, 12, 300, 92), radius=16)
-        shape("rounded", (25, 20, 89, 84), fill=(29, 18, 63, 250), radius=12, glow=8)
+        shape("rounded", (25, 20, 89, 84), fill=(29, 18, 63, 250), radius=12)
         emblem((36, 29, 78, 71), "rounded")
         copy(108, 30)
         gear(278, 69)
         led(80, 13)
+    elif style == "nebula":
+        shape("rounded", (82, 18, 300, 90), radius=24)
+        shape("ellipse", (12, 10, 92, 90), fill=(20, 12, 49, 250), outline=edge, width_px=2)
+        shape("ellipse", (2, 32, 102, 68), fill=(0, 0, 0, 0), outline="#67E8F9", width_px=1)
+        emblem((29, 27, 75, 73))
+        copy(112, 32)
+        action(215, 34)
+        gear(282, 72)
+        led(84, 20)
+    elif style == "dock":
+        shape("rounded", (10, 22, 300, 90), radius=18)
+        shape("rounded", (26, 14, 104, 20), fill=edge, outline=edge, radius=3)
+        shape("rounded", (22, 30, 70, 80), fill=(31, 19, 65, 250), radius=12)
+        emblem((29, 36, 63, 70), "rounded")
+        copy(84, 32)
+        action(215, 35)
+        gear(282, 56)
+        for x, color in ((198, "#67E8F9"), (207, edge), (216, "#F472B6")):
+            shape("ellipse", (x, 76, x + 4, 80), fill=color, outline=color)
+    elif style == "quantum":
+        shape("rounded", (70, 16, 300, 92), radius=12)
+        shape("polygon", [(52, 12), (88, 32), (88, 72), (52, 92), (16, 72), (16, 32)],
+              fill=(24, 15, 57, 250), outline=edge, width_px=2)
+        shape("ellipse", (3, 45, 15, 57), fill="#67E8F9", outline="#67E8F9")
+        shape("ellipse", (91, 45, 103, 57), fill=edge, outline=edge)
+        emblem((35, 31, 69, 65), "diamond")
+        copy(112, 32)
+        action(215, 35)
+        gear(282, 73)
+        led(72, 18)
 
     _draw_animated_paths(image, _wide_outline_paths(style), accent, animation, phase, scale)
+    draw_wide_frame(image, style, accent, frame, scale)
     resized = image.resize((width, height), Image.Resampling.LANCZOS)
     return flatten_mini_transparency(resized)

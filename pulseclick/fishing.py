@@ -26,10 +26,17 @@ class FishingMatch:
     y: int
     width: int
     height: int
+    scale: float = 1.0
+    click_ratio_x: float = 0.5
+    click_ratio_y: float = 0.5
 
     @property
     def center(self) -> tuple[int, int]:
-        return self.x + self.width // 2, self.y + self.height // 2
+        # Transparent, irregular images are clicked on their visible centroid,
+        # not on an empty corner of their rectangular bounding box.
+        offset_x = max(0, min(self.width - 1, round(self.width * self.click_ratio_x)))
+        offset_y = max(0, min(self.height - 1, round(self.height * self.click_ratio_y)))
+        return self.x + offset_x, self.y + offset_y
 
 
 @dataclass(frozen=True)
@@ -50,12 +57,19 @@ class _LoadedTarget:
     alpha: np.ndarray | None
     scales: tuple[float, ...]
     variants: dict[float, _TemplateVariant]
+    click_ratio_x: float = 0.5
+    click_ratio_y: float = 0.5
 
 
 class ImageMatcher:
-    """Match small, transparent and differently scaled screen fragments."""
+    """Match transparent and differently scaled fragments without weak guesses."""
 
-    COARSE_SCALES = (0.35, 0.5, 0.7, 0.85, 1.0, 1.2, 1.5, 1.85, 2.25, 2.7)
+    # Small screenshots of large controls and enlarged high-DPI fragments are
+    # both supported. Variants are created lazily to keep memory use bounded.
+    COARSE_SCALES = (
+        0.1, 0.15, 0.22, 0.3, 0.4, 0.5, 0.65, 0.8, 1.0,
+        1.2, 1.5, 1.85, 2.25, 2.7, 3.25, 3.9, 4.6, 5.0,
+    )
 
     def __init__(self, targets: list[FishingTarget]) -> None:
         enabled = [target for target in targets if target.enabled][:5]
@@ -79,10 +93,27 @@ class ImageMatcher:
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
             alpha = pixels[:, :, 3]
             mask = alpha if int(alpha.min()) < 250 else None
-            loaded = _LoadedTarget(target, rgb, gray, mask, self.COARSE_SCALES, {})
-            # Resize each template once per worker instead of on every screenshot.
-            for scale in loaded.scales:
-                self._get_variant(loaded, scale)
+            click_ratio_x = click_ratio_y = 0.5
+            if mask is not None:
+                visible_y, visible_x = np.nonzero(mask >= 128)
+                if len(visible_x):
+                    # The mathematical centroid of an L/U-shaped object may be
+                    # transparent. Snap it to the nearest visible pixel so the
+                    # resulting click always lands on the actual control.
+                    center_x = float(visible_x.mean())
+                    center_y = float(visible_y.mean())
+                    nearest = int(np.argmin(
+                        (visible_x.astype(np.float64) - center_x) ** 2
+                        + (visible_y.astype(np.float64) - center_y) ** 2
+                    ))
+                    click_ratio_x = float(visible_x[nearest]) / rgba.width
+                    click_ratio_y = float(visible_y[nearest]) / rgba.height
+            loaded = _LoadedTarget(
+                target, rgb, gray, mask, self.COARSE_SCALES, {},
+                click_ratio_x, click_ratio_y,
+            )
+            # The original size is by far the most common and is always ready.
+            self._get_variant(loaded, 1.0)
             self._targets.append(loaded)
 
     @staticmethod
@@ -122,22 +153,44 @@ class ImageMatcher:
         loaded.variants[key] = variant
         return variant
 
+    @staticmethod
+    def _color_confidence(
+        screen_rgb: np.ndarray, template_rgb: np.ndarray, alpha: np.ndarray | None,
+        location: tuple[int, int], width: int, height: int,
+    ) -> float:
+        x, y = location
+        roi = screen_rgb[y:y + height, x:x + width]
+        difference = np.abs(roi.astype(np.int16) - template_rgb.astype(np.int16)).mean(axis=2)
+        if alpha is not None:
+            visible = alpha >= 32
+            if np.any(visible):
+                difference = difference[visible]
+        similarity = 1.0 - float(np.mean(difference)) / 255.0
+        # Correlation alone can prefer a similarly textured but differently
+        # colored control. An independent color check vetoes that weak guess,
+        # while still allowing reasonable brightness/contrast changes in games.
+        return max(0.0, min(1.0, 0.5 + similarity * 0.5))
+
     def _match_at_scale(
         self, screen_rgb: np.ndarray, loaded: _LoadedTarget, scale: float,
     ) -> FishingMatch | None:
+        original_height, original_width = loaded.rgb.shape[:2]
+        expected_width = max(2, round(original_width * scale))
+        expected_height = max(2, round(original_height * scale))
+        if expected_width > screen_rgb.shape[1] or expected_height > screen_rgb.shape[0]:
+            return None
         variant = self._get_variant(loaded, scale)
         width, height = variant.width, variant.height
-        if width > screen_rgb.shape[1] or height > screen_rgb.shape[0]:
-            return None
         rgb, gray, alpha = variant.rgb, variant.gray, variant.alpha
         if alpha is not None:
             # OpenCV supports an 8-bit mask for SQDIFF/CCORR_NORMED. Transparent
             # pixels are excluded instead of being compared against black.
             method = cv2.TM_SQDIFF_NORMED
             result = cv2.matchTemplate(screen_rgb, rgb, method, mask=alpha)
-        elif float(gray.std()) >= 0.001:
-            # Color correlation remains selective on resized fragments, whereas
-            # grayscale squared difference can false-positive on tiny templates.
+        elif float(gray.std()) >= 0.001 and width * height > 144:
+            # Correlation is selective on normal fragments, but becomes unstable
+            # when only a few resampled pixels remain. Small opaque templates use
+            # normalized pixel differences plus the independent color veto below.
             method = cv2.TM_CCOEFF_NORMED
             result = cv2.matchTemplate(screen_rgb, rgb, method)
         else:
@@ -146,11 +199,15 @@ class ImageMatcher:
         score, location = self._best_result(result, method)
         if not math.isfinite(score):
             return None
+        color_confidence = self._color_confidence(screen_rgb, rgb, alpha, location, width, height)
+        confidence = max(0.0, min(1.0, min(score, color_confidence)))
         return FishingMatch(
             target_id=loaded.target.id,
             name=loaded.target.name or Path(loaded.target.path).name,
-            confidence=max(0.0, min(1.0, score)),
+            confidence=confidence,
             x=int(location[0]), y=int(location[1]), width=width, height=height,
+            scale=float(variant.scale),
+            click_ratio_x=loaded.click_ratio_x, click_ratio_y=loaded.click_ratio_y,
         )
 
     @staticmethod
@@ -194,12 +251,32 @@ class ImageMatcher:
                     return candidate
             if not matches:
                 continue
-            seeds = sorted(matches, key=lambda scale: matches[scale].confidence, reverse=True)[:3]
-            # Refine the three most promising coarse neighborhoods. The bounded
-            # local grid also covers sizes skipped by bisection after rounding
-            # to whole pixels, especially at downscales below 0.5.
+            ranked = sorted(matches, key=lambda scale: matches[scale].confidence, reverse=True)
+            local_peaks = []
+            for index, scale in enumerate(loaded.scales):
+                if scale not in matches:
+                    continue
+                score = matches[scale].confidence
+                previous = (
+                    matches[loaded.scales[index - 1]].confidence
+                    if index > 0 and loaded.scales[index - 1] in matches else -1.0
+                )
+                following = (
+                    matches[loaded.scales[index + 1]].confidence
+                    if index + 1 < len(loaded.scales) and loaded.scales[index + 1] in matches else -1.0
+                )
+                if score >= previous and score >= following:
+                    local_peaks.append(scale)
+            # A tiny false correlation can outrank the correct neighborhood.
+            # Local scale peaks preserve the latter for refinement.
+            seeds = sorted(set(ranked[:3] + local_peaks), key=lambda scale: matches[scale].confidence, reverse=True)[:8]
+            # Refine promising neighborhoods with pixel-aware absolute steps.
+            # This covers intermediate sizes without a huge global scale grid.
             for seed in seeds:
-                seed_index = loaded.scales.index(seed)
+                seed_index = min(
+                    range(len(loaded.scales)),
+                    key=lambda index: abs(loaded.scales[index] - seed),
+                )
                 lower = loaded.scales[max(0, seed_index - 1)]
                 upper = loaded.scales[min(len(loaded.scales) - 1, seed_index + 1)]
                 evaluated = {seed: matches[seed]}
@@ -224,7 +301,29 @@ class ImageMatcher:
                                 evaluated[scale] = candidate
                                 if candidate.confidence >= max(threshold, 0.999):
                                     return candidate
-            local_best = max(matches.values(), key=lambda match: match.confidence)
+            eligible = sorted(
+                (match for match in matches.values() if match.confidence >= threshold),
+                key=lambda match: match.confidence, reverse=True,
+            )
+            local_best = None
+            for candidate in eligible:
+                center_x, center_y = candidate.center
+                area = candidate.width * candidate.height
+                contained_by_larger = any(
+                    other is not candidate
+                    and other.width * other.height >= area * 1.2
+                    and other.confidence >= candidate.confidence - 0.08
+                    and other.x <= center_x < other.x + other.width
+                    and other.y <= center_y < other.y + other.height
+                    for other in eligible
+                )
+                if not contained_by_larger:
+                    local_best = candidate
+                    break
+            # A tiny resampled patch can resemble a subregion of the real control.
+            # Prefer a similarly confident larger match that spatially contains it.
+            if local_best is None:
+                local_best = max(matches.values(), key=lambda match: match.confidence)
             best = self._better(best, local_best)
         return best if best is not None and best.confidence >= threshold else None
 
