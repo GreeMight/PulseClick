@@ -59,7 +59,18 @@ class AutomationEngine:
         return self._start_worker(self._run, enabled_actions, settings)
 
     def start_fishing(self, targets: list[FishingTarget], settings: Settings) -> bool:
-        enabled_targets = [replace(target) for target in targets if target.enabled][:5]
+        enabled_targets: list[FishingTarget] = []
+        group_counts: dict[str, int] = {}
+        for target in targets:
+            if not target.enabled or not target.group_enabled:
+                continue
+            count = group_counts.get(target.group_id, 0)
+            if target.group_id not in group_counts and len(group_counts) >= 5:
+                continue
+            if count >= 5:
+                continue
+            group_counts[target.group_id] = count + 1
+            enabled_targets.append(replace(target))
         if not enabled_targets:
             return False
         return self._start_worker(self._run_fishing, enabled_targets, settings)
@@ -215,6 +226,45 @@ class AutomationEngine:
         finally:
             self._finish_run(settings, original_position, completed, stopped, error)
 
+    @staticmethod
+    def _fishing_movement_keys(
+        settings: Settings, target_x: int, view_width: int,
+    ) -> list[int]:
+        """Choose one short forward/steering pulse from the target position."""
+        reserved = {settings.capture_hotkey, settings.start_hotkey, settings.stop_hotkey}
+
+        def safe_key(code, default: int) -> int:
+            try:
+                code = int(code)
+            except (TypeError, ValueError):
+                code = default
+            if not 1 <= code <= 254 or code in reserved:
+                code = default
+            if code in reserved:
+                code = next(candidate for candidate in (87, 65, 68, 69) if candidate not in reserved)
+            return code
+
+        forward = safe_key(settings.fishing_move_forward_key, 87)
+        codes = [forward]
+        if settings.fishing_move_steer:
+            width = max(1, int(view_width))
+            center = width / 2
+            tolerance = width * max(0, min(45, settings.fishing_move_deadzone)) / 100
+            if target_x < center - tolerance:
+                codes.append(safe_key(settings.fishing_move_left_key, 65))
+            elif target_x > center + tolerance:
+                codes.append(safe_key(settings.fishing_move_right_key, 68))
+        return list(dict.fromkeys(codes))
+
+    def _perform_fishing_action(self, x: int, y: int, settings: Settings) -> None:
+        mode = settings.fishing_interaction_mode
+        if mode in {"key", "key_click"}:
+            self.controller.press_key(
+                settings.fishing_interact_key, settings.fishing_hold_ms, self._wait,
+            )
+        if mode in {"click", "key_click"}:
+            self.controller.click(x, y, "left", settings.fishing_hold_ms, self._wait)
+
     def _run_fishing(self, targets: list[FishingTarget], settings: Settings) -> None:
         import time
         from .fishing import ImageMatcher, capture_virtual_screen
@@ -226,7 +276,11 @@ class AutomationEngine:
         cycle = 0
         last_clicks: dict[str, float] = {}
         pending_match = None
+        pending_identity: str | None = None
         pending_hits = 0
+        approach_identity: str | None = None
+        approach_elapsed_ms = 0
+        target_groups = {target.id: target.group_id for target in targets}
 
         try:
             self._notify_activity(True)
@@ -235,20 +289,54 @@ class AutomationEngine:
             self._countdown(settings)
 
             matcher = ImageMatcher(targets)
+            # Keep the original one-argument constructor/find contract so older
+            # integrations and test doubles remain valid.
+            matcher.brightness_tolerance = settings.fishing_brightness
+            matcher.orb_enabled = settings.fishing_orb
             while not self._stop_event.is_set():
                 cycle += 1
                 screenshot, origin = capture_virtual_screen()
-                match = matcher.find(
-                    screenshot, settings.fishing_confidence,
-                    should_stop=self._stop_event.is_set,
-                )
+                view, view_origin = screenshot, origin
+                if settings.fishing_region_width >= 8 and settings.fishing_region_height >= 8:
+                    left = max(origin[0], settings.fishing_region_x)
+                    top = max(origin[1], settings.fishing_region_y)
+                    right = min(
+                        origin[0] + screenshot.width,
+                        settings.fishing_region_x + settings.fishing_region_width,
+                    )
+                    bottom = min(
+                        origin[1] + screenshot.height,
+                        settings.fishing_region_y + settings.fishing_region_height,
+                    )
+                    if right - left < 8 or bottom - top < 8:
+                        view = None
+                    else:
+                        view = screenshot.crop((
+                            left - origin[0], top - origin[1],
+                            right - origin[0], bottom - origin[1],
+                        ))
+                        view_origin = (left, top)
+                if view is None:
+                    match = None
+                    self._emit(self.on_status, self.translate("fishing.region_empty"))
+                else:
+                    match = matcher.find(
+                        view, settings.fishing_confidence,
+                        should_stop=self._stop_event.is_set,
+                    )
                 if match is None:
                     pending_match = None
+                    pending_identity = None
                     pending_hits = 0
-                    self._emit(self.on_status, self.translate("fishing.searching"))
+                    approach_identity = None
+                    approach_elapsed_ms = 0
+                    if view is not None:
+                        self._emit(self.on_status, self.translate("fishing.searching"))
                 else:
-                    required = max(1, min(3, settings.fishing_confirmations))
-                    if pending_match is not None and pending_match.target_id == match.target_id:
+                    identity = match.group_id or target_groups.get(match.target_id, match.target_id)
+                    required = max(1, min(5, settings.fishing_confirmations))
+                    stable = pending_match is not None and pending_identity == identity
+                    if stable:
                         previous_x, previous_y = pending_match.center
                         current_x, current_y = match.center
                         distance = ((current_x - previous_x) ** 2 + (current_y - previous_y) ** 2) ** 0.5
@@ -256,13 +344,28 @@ class AutomationEngine:
                             abs(match.width - pending_match.width) / max(1, pending_match.width),
                             abs(match.height - pending_match.height) / max(1, pending_match.height),
                         )
-                        if distance <= max(6.0, min(match.width, match.height) * 0.3) and size_change <= 0.25:
-                            pending_hits += 1
-                        else:
-                            pending_hits = 1
-                    else:
-                        pending_hits = 1
+                        left = max(match.x, pending_match.x)
+                        top = max(match.y, pending_match.y)
+                        right = min(match.x + match.width, pending_match.x + pending_match.width)
+                        bottom = min(match.y + match.height, pending_match.y + pending_match.height)
+                        intersection = max(0, right - left) * max(0, bottom - top)
+                        union = (
+                            match.width * match.height
+                            + pending_match.width * pending_match.height - intersection
+                        )
+                        iou = intersection / max(1, union)
+                        scale_change = abs(match.scale - pending_match.scale) / max(0.01, pending_match.scale)
+                        confidence_change = abs(match.confidence - pending_match.confidence)
+                        stable = (
+                            (iou >= 0.55 or (
+                                distance <= max(5.0, min(match.width, match.height) * 0.18)
+                                and size_change <= 0.18
+                            ))
+                            and scale_change <= 0.18 and confidence_change <= 0.15
+                        )
+                    pending_hits = pending_hits + 1 if stable else 1
                     pending_match = match
+                    pending_identity = identity
                     if pending_hits < required:
                         self._emit(self.on_status, self.translate(
                             "fishing.confirming", name=match.name,
@@ -270,19 +373,43 @@ class AutomationEngine:
                         ))
                     else:
                         match_x, match_y = match.center
-                        x, y = origin[0] + match_x, origin[1] + match_y
+                        x, y = view_origin[0] + match_x, view_origin[1] + match_y
                         self._emit(self.on_status, self.translate(
                             "fishing.found", name=match.name,
                             confidence=round(match.confidence * 100),
                         ))
                         now = time.monotonic()
-                        last_click = last_clicks.get(match.target_id, float("-inf"))
-                        if (now - last_click) * 1000 >= settings.fishing_cooldown_ms:
-                            self.controller.click(x, y, "left", settings.fishing_hold_ms, self._wait)
-                            last_clicks[match.target_id] = time.monotonic()
+                        last_click = last_clicks.get(identity, float("-inf"))
+                        if (now - last_click) * 1000 < settings.fishing_cooldown_ms:
+                            approach_identity = None
+                            approach_elapsed_ms = 0
+                        else:
+                            if approach_identity != identity:
+                                approach_identity = identity
+                                approach_elapsed_ms = 0
+                            duration = settings.fishing_move_duration_ms
+                            if settings.fishing_move_enabled and approach_elapsed_ms < duration:
+                                pulse = min(settings.fishing_move_pulse_ms, duration - approach_elapsed_ms)
+                                keys = self._fishing_movement_keys(settings, match_x, view.width)
+                                self.controller.press_keys(keys, "combo", pulse, 0, self._wait)
+                                approach_elapsed_ms += pulse
+                                self._emit(self.on_status, self.translate(
+                                    "fishing.moving", name=match.name,
+                                    seconds=f"{max(0, duration - approach_elapsed_ms) / 1000:.1f}",
+                                ))
+                                # Reacquire after every pulse. A disappeared target or
+                                # Esc/F8 prevents both the next pulse and interaction.
+                                if self._wait(settings.fishing_scan_ms):
+                                    break
+                                continue
+                            self._perform_fishing_action(x, y, settings)
+                            last_clicks[identity] = time.monotonic()
                             completed += 1
                             pending_match = None
+                            pending_identity = None
                             pending_hits = 0
+                            approach_identity = None
+                            approach_elapsed_ms = 0
                             self._emit(self.on_progress, completed, None, cycle, match.name)
                 if self._wait(settings.fishing_scan_ms):
                     break

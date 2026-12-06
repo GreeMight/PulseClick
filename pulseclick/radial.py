@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from .floating import font, icon, tracked_text
 from .mini_styles import flatten_mini_transparency
+from .radial_effects import ClickRipple
 
 TRANSPARENT = "#010203"
 WHITE = "#F5F2FF"
@@ -47,6 +48,9 @@ class RadialMiniPanel:
         self.panel.bind("<KeyPress-Escape>", self._escape)
         self._hover = None
         self._photos = {}
+        self._arrow_photos = {}
+        self._arrow_item = None
+        self._ripples = set()
         self._selected = None
         self._arrow_angle = None
         self._arrow_target = None
@@ -84,14 +88,15 @@ class RadialMiniPanel:
         if not self.panel.winfo_exists():
             return
         settings = self.app.settings
-        arrow_angle = None if self._arrow_angle is None else round(self._arrow_angle, 1)
+        # The large scene changes only on interaction; the tiny arrow overlay
+        # animates independently and never triggers a full-menu rerender.
         key = (settings.language, settings.mini_accent, self.app.engine.is_running,
-               settings.interval_ms, self._hover, self._selected, arrow_angle,
+               settings.interval_ms, self._hover, self._selected,
                settings.capture_hotkey_name, settings.start_hotkey_name,
                settings.stop_hotkey_name)
         photo = self._photos.get(key)
         if photo is None:
-            self.last_render = self._render()
+            self.last_render = self._render(include_arrow=False)
             photo = ImageTk.PhotoImage(self.last_render, master=self.panel)
             if len(self._photos) >= 18:
                 self._photos.clear()
@@ -100,8 +105,35 @@ class RadialMiniPanel:
             self._image_item = self.canvas.create_image(0, 0, image=photo, anchor="nw")
         else:
             self.canvas.itemconfigure(self._image_item, image=photo)
+        self._refresh_arrow()
 
-    def _render(self):
+    def _refresh_arrow(self) -> None:
+        if self._arrow_angle is None:
+            if self._arrow_item is not None:
+                self.canvas.itemconfigure(self._arrow_item, state="hidden")
+            return
+        angle = round(self._arrow_angle * 2) / 2
+        photo = self._arrow_photos.get(angle)
+        if photo is None:
+            scale = 2
+            s = lambda value: int(round(value * scale))
+            box = lambda values: tuple(s(value) for value in values)
+            image = Image.new("RGBA", (s(108), s(108)), (0, 0, 0, 0))
+            self._draw_arrow(ImageDraw.Draw(image), 54, 54, angle, s, box)
+            photo = ImageTk.PhotoImage(
+                flatten_mini_transparency(image.resize((108, 108), Image.Resampling.LANCZOS)),
+                master=self.panel,
+            )
+            if len(self._arrow_photos) >= 24:
+                self._arrow_photos.clear()
+            self._arrow_photos[angle] = photo
+        if self._arrow_item is None:
+            self._arrow_item = self.canvas.create_image(360, 258, image=photo)
+        else:
+            self.canvas.itemconfigure(self._arrow_item, image=photo, state="normal")
+        self.canvas.tag_raise(self._arrow_item)
+
+    def _render(self, include_arrow: bool = True):
         scale = 2
         s = lambda value: int(round(value * scale))
         box = lambda values: tuple(s(value) for value in values)
@@ -141,14 +173,23 @@ class RadialMiniPanel:
             draw.polygon([(s(px), s(py)) for px, py in points],
                          fill="#79E6E9" if index % 2 else "#B9A7D8")
 
-        # Layered cyan reactor and its darker circuit-board centre.
+        # Layered cyan reactor, subtle outer glow and segmented circuit tracks.
+        for radius, color, width in ((138, "#152832", 2), (135, "#1C4350", 2), (132, "#347985", 1)):
+            draw.ellipse(box((cx - radius, cy - radius, cx + radius, cy + radius)),
+                         outline=color, width=s(width))
         for radius, fill, outline, width in (
-            (130, "#173D4A", "#68E6E7", 2), (122, "#1B5360", "#2E8E9B", 2),
+            (130, "#173D4A", "#8CF8F4", 2), (122, "#1B5360", "#2E8E9B", 2),
             (110, "#255C69", "#68D6D9", 2), (96, "#262B39", "#4A939D", 2),
             (84, "#20212E", "#4A4B5B", 2),
         ):
             draw.ellipse(box((cx - radius, cy - radius, cx + radius, cy + radius)),
                          fill=fill, outline=outline, width=s(width))
+        for start, end, color, width in (
+            (202, 314, "#70F4F0", 3), (22, 134, "#4AA8B7", 2),
+            (145, 183, "#B49AE8", 2), (325, 363, "#B49AE8", 2),
+        ):
+            draw.arc(box((cx - 127, cy - 127, cx + 127, cy + 127)),
+                     start=start, end=end, fill=color, width=s(width))
         for radius in (61, 70, 79):
             for start in (8, 68, 128, 188, 248, 308):
                 draw.arc(box((cx - radius, cy - radius, cx + radius, cy + radius)),
@@ -158,14 +199,17 @@ class RadialMiniPanel:
             x1, y1 = cx + math.cos(angle) * 51, cy + math.sin(angle) * 51
             x2, y2 = cx + math.cos(angle) * 80, cy + math.sin(angle) * 80
             draw.line((s(x1), s(y1), s(x2), s(y2)), fill="#41434F", width=s(2))
-            draw.ellipse(box((x2 - 2, y2 - 2, x2 + 2, y2 + 2)), fill="#696876")
+            draw.ellipse(box((x2 - 2, y2 - 2, x2 + 2, y2 + 2)), fill="#8A9AA5")
         run_hover = self._hover == "run"
+        draw.ellipse(box((cx - 49, cy - 49, cx + 49, cy + 49)),
+                     outline="#315E70" if run_hover else "#244957", width=s(2))
         draw.ellipse(box((cx - 46, cy - 46, cx + 46, cy + 46)), fill="#142832",
                      outline="#F4F2FF" if run_hover else CYAN, width=s(2))
         draw.ellipse(box((cx - 39, cy - 39, cx + 39, cy + 39)), outline="#9868DD", width=s(2))
         # The selector is always visible; wheel or hover rotates it to a node.
-        arrow_angle = self._arrow_angle if self._arrow_angle is not None else -58.0
-        self._draw_arrow(draw, cx, cy, arrow_angle, s, box)
+        if include_arrow:
+            arrow_angle = self._arrow_angle if self._arrow_angle is not None else -58.0
+            self._draw_arrow(draw, cx, cy, arrow_angle, s, box)
         if self._selected is None:
             icon(draw, "stop" if running else "run", s(cx), s(cy), s(14),
                  "#FB7185" if running else WHITE, s(2))
@@ -187,12 +231,18 @@ class RadialMiniPanel:
             active = hovered or selected
             color = "#FFFFFF" if active else node_colors[kind]
             fill = "#352441" if active else "#1D1A2B"
+            if active:
+                draw.ellipse(box((x - 52, y - 52, x + 52, y + 52)), outline="#31566F", width=s(2))
+                for start in (190, 310):
+                    draw.arc(box((x - 50, y - 50, x + 50, y + 50)),
+                             start=start, end=start + 42, fill=CYAN, width=s(2))
             for radius, outline, width in ((48, "#3A3153", 1), (44, color, 2), (39, "#66527E", 1)):
                 draw.ellipse(box((x - radius, y - radius, x + radius, y + radius)),
                              fill=fill if radius == 39 else None, outline=outline, width=s(width))
             if selected:
-                draw.arc(box((x - 48, y - 48, x + 48, y + 48)), start=198, end=342,
-                         fill=CYAN, width=s(2))
+                for start in (198, 18):
+                    draw.arc(box((x - 48, y - 48, x + 48, y + 48)), start=start, end=start + 124,
+                             fill=CYAN, width=s(2))
             for index in range(24):
                 angle = index * math.tau / 24
                 inner, outer = 34, 39 if index % 3 else 41
@@ -255,7 +305,16 @@ class RadialMiniPanel:
     def _clicked(self, event) -> None:
         kind = self._region(event.x, event.y)
         if kind:
+            self._spawn_ripple(event.x, event.y)
             self.activate(kind)
+
+    def _spawn_ripple(self, x: int, y: int) -> None:
+        ripple = ClickRipple(
+            self.panel, self.panel.winfo_rootx() + x, self.panel.winfo_rooty() + y,
+            on_close=lambda: None,
+        )
+        self._ripples.add(ripple)
+        ripple.on_close = lambda current=ripple: self._ripples.discard(current)
 
     def _hovered(self, event) -> None:
         self._set_hover(self._region(event.x, event.y))
@@ -283,10 +342,13 @@ class RadialMiniPanel:
     def _select(self, kind: str) -> None:
         if kind not in self._positions:
             return
+        self._cancel_arrow_animation()
         x, y = self._positions[kind]
         target = math.degrees(math.atan2(y - 258, x - 360))
-        if self._arrow_angle is None:
-            current = target - 48.0
+        first_selection = self._arrow_angle is None
+        if first_selection:
+            # Do not make the user wait for a decorative sweep before feedback.
+            current = target
         else:
             current = self._arrow_angle
             target = current + (target - current + 180.0) % 360.0 - 180.0
@@ -295,20 +357,24 @@ class RadialMiniPanel:
         self._arrow_target = target
         self._animation_from = current
         self._animation_started = time.monotonic()
-        self._cancel_arrow_animation()
         self.refresh()
-        self._arrow_after = self.panel.after(16, self._animate_arrow)
+        if not first_selection and abs(target - current) > 0.01:
+            self._arrow_after = self.panel.after(16, self._animate_arrow)
 
     def _animate_arrow(self) -> None:
         self._arrow_after = None
         if self._selected is None or self._arrow_target is None:
             return
-        progress = min(1.0, (time.monotonic() - self._animation_started) / 0.18)
+        progress = min(1.0, (time.monotonic() - self._animation_started) / 0.10)
         eased = 1.0 - (1.0 - progress) ** 3
         self._arrow_angle = self._animation_from + (self._arrow_target - self._animation_from) * eased
-        self.refresh()
+        # Repaint only the 108 px pointer, never the complete 720 x 540 scene.
+        self._refresh_arrow()
         if progress < 1.0:
             self._arrow_after = self.panel.after(16, self._animate_arrow)
+        else:
+            self._arrow_angle = self._arrow_target
+            self._refresh_arrow()
 
     def _cancel_arrow_animation(self) -> None:
         if self._arrow_after is not None:
@@ -320,6 +386,7 @@ class RadialMiniPanel:
 
     def _confirm_selection(self, _event=None) -> str:
         if self._selected:
+            self._spawn_ripple(*self._positions[self._selected])
             self.activate(self._selected)
         return "break"
 
@@ -397,6 +464,10 @@ class RadialMiniPanel:
 
     def destroy(self) -> None:
         self._cancel_arrow_animation()
+        for ripple in tuple(self._ripples):
+            ripple.close()
+        self._ripples.clear()
         self._photos.clear()
+        self._arrow_photos.clear()
         if self.panel.winfo_exists():
             self.panel.destroy()

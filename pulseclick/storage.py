@@ -33,9 +33,23 @@ def _profile_from_data(data) -> Profile:
         if isinstance(item, dict)
     ] if isinstance(raw_actions, list) else []
     raw_targets = data.get("fishing_targets", [])
-    targets = [
-        FishingTarget.from_dict(item) for item in raw_targets if isinstance(item, dict)
-    ][:5] if isinstance(raw_targets, list) else []
+    targets: list[FishingTarget] = []
+    group_counts: dict[str, int] = {}
+    if isinstance(raw_targets, list):
+        for item in raw_targets:
+            if not isinstance(item, dict):
+                continue
+            target = FishingTarget.from_dict(item)
+            group_count = group_counts.get(target.group_id, 0)
+            if target.group_id not in group_counts:
+                if len(group_counts) >= 5:
+                    continue
+                group_counts[target.group_id] = 0
+                group_count = 0
+            if group_count >= 5:
+                continue
+            group_counts[target.group_id] = group_count + 1
+            targets.append(target)
     raw_battle = data.get("battle_config", {})
     battle_config = BattleConfig.from_dict(raw_battle if isinstance(raw_battle, dict) else {})
     return Profile(

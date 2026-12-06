@@ -22,7 +22,7 @@ class MiniToolPanel(tk.Toplevel):
         "capture": (380, 290),
         "pointer": (380, 475),
         "keys": (400, 610),
-        "fishing": (400, 720),
+        "fishing": (400, 790),
     }
     SYMBOLS = {"capture": "＋", "pointer": "◉", "keys": "⌨", "fishing": "◎"}
     TITLES = {
@@ -87,6 +87,7 @@ class MiniToolPanel(tk.Toplevel):
         else:
             self._build_fishing()
         self.refresh()
+        self.app._apply_typography(self)
 
     def _label(self, parent, text, size=12, color=MUTED, bold=False, wrap=0, pady=(0, 7)):
         label = ctk.CTkLabel(
@@ -222,7 +223,20 @@ class MiniToolPanel(tk.Toplevel):
 
     def _build_fishing(self):
         self._label(self.content, self.app.t("mini_tool.fishing_hint"), 10, MUTED, wrap=330, pady=(0, 7))
+        self.group_menu = ctk.CTkOptionMenu(
+            self.content, variable=self.app.fishing_group_var,
+            values=self.app._fishing_group_menu_values(), command=self.app._fishing_group_selected,
+            fg_color=PANEL_ALT, bg_color=PANEL, button_color=PURPLE,
+            button_hover_color=PURPLE_HOVER, dropdown_fg_color=PANEL_ALT,
+            dropdown_hover_color=PURPLE, text_color=TEXT, height=33,
+            font=ctk.CTkFont(FONT, 11),
+        )
+        self.group_menu.pack(fill="x", pady=(0, 7))
         self._button(self.content, self.app.t("fishing.add"), self._add_targets, primary=True, height=35)
+        self._button(
+            self.content, self.app.t("fishing.region_select"),
+            self.app._select_fishing_region, height=33,
+        )
         self.fishing_count_label = self._label(self.content, "", 10, LAVENDER, True, pady=(0, 3))
         self.targets_frame = ctk.CTkScrollableFrame(
             self.content, height=80, fg_color=PANEL_ALT, bg_color=PANEL, corner_radius=10,
@@ -230,7 +244,6 @@ class MiniToolPanel(tk.Toplevel):
             scrollbar_button_hover_color=PURPLE,
         )
         self.targets_frame.pack(fill="x", pady=(0, 8))
-        # CTkScrollableFrame packs an outer frame; constrain that real parent.
         self.targets_frame._parent_frame.configure(height=100)
         self.targets_frame._parent_frame.pack_propagate(False)
         self.targets_frame._parent_frame.grid_propagate(False)
@@ -241,10 +254,14 @@ class MiniToolPanel(tk.Toplevel):
         self.scan_var = ctk.StringVar(value=str(self.app.settings.fishing_scan_ms))
         self.cooldown_var = ctk.StringVar(value=str(self.app.settings.fishing_cooldown_ms))
         self.hold_var = ctk.StringVar(value=str(self.app.settings.fishing_hold_ms))
+        self.brightness_var = ctk.StringVar(value=str(self.app.settings.fishing_brightness))
+        self.confirm_var = ctk.StringVar(value=str(self.app.settings.fishing_confirmations))
         self._grid_entry(fields, self.app.t("fishing.confidence"), self.confidence_var, 0, 0)
         self._grid_entry(fields, self.app.t("fishing.scan"), self.scan_var, 0, 1)
         self._grid_entry(fields, self.app.t("fishing.cooldown_short"), self.cooldown_var, 1, 0)
         self._grid_entry(fields, self.app.t("fishing.hold"), self.hold_var, 1, 1)
+        self._grid_entry(fields, self.app.t("fishing.brightness"), self.brightness_var, 2, 0)
+        self._grid_entry(fields, self.app.t("fishing.confirmation"), self.confirm_var, 2, 1)
         self._error(self.content)
         self._button(self.content, self.app.t("mini_tool.apply"), self._apply_fishing, height=34)
         self.run_button = self._button(
@@ -365,17 +382,22 @@ class MiniToolPanel(tk.Toplevel):
             scan = int(self.scan_var.get().strip())
             cooldown = int(self.cooldown_var.get().strip())
             hold = int(self.hold_var.get().strip())
+            brightness = int(self.brightness_var.get().strip())
+            confirmations = int(self.confirm_var.get().strip())
         except ValueError:
             self.error_label.configure(text=self.app.t("error.fishing_numbers"))
             return False
         if not (50 <= confidence <= 99 and 100 <= scan <= 10000
-                and 0 <= cooldown <= 60000 and 0 <= hold <= 5000):
+                and 0 <= cooldown <= 60000 and 0 <= hold <= 5000
+                and 0 <= brightness <= 100 and 1 <= confirmations <= 5):
             self.error_label.configure(text=self.app.t("error.fishing_numbers"))
             return False
         self.app.fishing_confidence_var.set(confidence)
         self.app.fishing_scan_var.set(str(scan))
         self.app.fishing_cooldown_var.set(str(cooldown))
         self.app.fishing_hold_var.set(str(hold))
+        self.app.fishing_brightness_var.set(brightness)
+        self.app.fishing_confirm_var.set(str(confirmations))
         self.app._apply_fishing_settings_from_ui()
         self.app._autosave()
         self.error_label.configure(text="")
@@ -409,8 +431,14 @@ class MiniToolPanel(tk.Toplevel):
                 hover_color=RED_HOVER if active else PURPLE_HOVER,
             )
         if self.kind == "fishing":
-            signature = tuple((target.id, target.enabled, target.name) for target in self.app.fishing_targets)
-            self.fishing_count_label.configure(text=self.app.t("fishing.count", count=len(signature)))
+            signature = tuple(
+                (target.id, target.enabled, target.group_enabled, target.group_id, target.name)
+                for target in self.app.fishing_targets
+            )
+            self.group_menu.configure(values=self.app._fishing_group_menu_values())
+            self.fishing_count_label.configure(text=self.app.t(
+                "fishing.group_count", groups=len(self.app._fishing_groups()), count=len(signature),
+            ))
             if signature != self._target_signature:
                 self._target_signature = signature
                 for child in self.targets_frame.winfo_children():

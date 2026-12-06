@@ -1,6 +1,8 @@
 """Aurora workspace: calm colors, persistent navigation and spacious cards."""
 from __future__ import annotations
 
+from . import __version__
+
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
@@ -72,9 +74,9 @@ class ModernUIMixin:
         return Image.alpha_composite(image, glow).convert("RGB")
 
     def _apply_dynamic_theme(self, widget) -> None:
-        if self.settings.ui_mode != "modern":
-            return
-        self._restyle_modern_tree(widget)
+        if self.settings.ui_mode == "modern":
+            self._restyle_modern_tree(widget)
+        self._apply_typography(widget)
 
     def _restyle_modern_tree(self, widget) -> None:
         try:
@@ -114,7 +116,7 @@ class ModernUIMixin:
                 button.configure(
                     fg_color=AURORA_ACCENT if active else "transparent",
                     hover_color=AURORA_ACCENT_HOVER if active else AURORA_ROW_HOVER,
-                    text_color="#FFFFFF" if active else AURORA_MUTED,
+                    text_color=self._font_text_color("#FFFFFF" if active else AURORA_MUTED),
                 )
             except Exception:
                 continue
@@ -147,7 +149,7 @@ class ModernUIMixin:
             font=ctk.CTkFont(FONT, 20, "bold"),
         ).pack(anchor="w", padx=20, pady=(24, 1))
         SurfaceLabel(
-            navigation, text="AURORA  /  2.1", text_color=AURORA_CYAN,
+            navigation, text=f"AURORA  /  {__version__}", text_color=AURORA_CYAN,
             fg_color="transparent", bg_color=AURORA_PANEL,
             font=ctk.CTkFont(FONT, 10, "bold"),
         ).pack(anchor="w", padx=20, pady=(0, 28))

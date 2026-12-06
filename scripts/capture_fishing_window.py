@@ -24,6 +24,9 @@ ctk.set_widget_scaling(1.0)
 app = PulseClickApp()
 try:
     app.geometry("1200x820+60+30")
+    app.deiconify()
+    app.attributes("-topmost", True)
+    app.lift()
     rng = np.random.default_rng(15)
     for index, name in enumerate(("Поплавок", "Рыба", "Добыча")):
         path = BUILD / f"fishing-preview-{index}.png"
@@ -39,6 +42,17 @@ try:
     app.update_idletasks()
     x, y = app.winfo_rootx(), app.winfo_rooty()
     ImageGrab.grab(bbox=(x, y, x + app.winfo_width(), y + app.winfo_height()), all_screens=True).save(BUILD / "fishing-window.png")
+    outer_panel = app.fishing_scroll.master
+    while outer_panel is not None and not hasattr(outer_panel, "_parent_canvas"):
+        outer_panel = getattr(outer_panel, "master", None)
+    outer_panel._parent_canvas.yview_moveto(1.0)
+    app._schedule_background_refresh()
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        app.update()
+        time.sleep(0.008)
+    ImageGrab.grab(bbox=(x, y, x + app.winfo_width(), y + app.winfo_height()), all_screens=True).save(BUILD / "fishing-window-bottom.png")
     print(BUILD / "fishing-window.png")
+    print(BUILD / "fishing-window-bottom.png")
 finally:
     app._on_close()

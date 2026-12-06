@@ -96,6 +96,42 @@ class UICaptureTests(unittest.TestCase):
                          (old_position[0] + 40, old_position[1] + 35))
         self.assertFalse(mini.panel.winfo_viewable())
 
+    def test_wide_mini_run_button_and_profile_icon_have_separate_actions(self):
+        from unittest.mock import patch
+        from pulseclick.mini_styles import MINI_ACTION_BOUNDS
+
+        self.app._set_mini_enabled(True)
+        self.app.settings.mini_style = "capsule"
+        mini = self.app.mini_widget
+        mini.apply_appearance()
+        mini.show()
+        self.app.update()
+        width, height = mini.badge.winfo_width(), mini.badge.winfo_height()
+        x1, y1, x2, y2 = MINI_ACTION_BOUNDS["capsule"]
+        run_x = round((x1 + x2) / 2 * width / 306)
+        run_y = round((y1 + y2) / 2 * height / 104)
+        root_x, root_y = mini.badge.winfo_rootx(), mini.badge.winfo_rooty()
+        with patch.object(self.app, "_mini_toggle_run") as run, \
+                patch.object(mini, "toggle_panel") as toggle:
+            mini.icon_label.event_generate(
+                "<Button-1>", x=run_x, y=run_y, rootx=root_x + run_x, rooty=root_y + run_y,
+            )
+            mini.icon_label.event_generate(
+                "<ButtonRelease-1>", x=run_x, y=run_y, rootx=root_x + run_x, rooty=root_y + run_y,
+            )
+            self.app.update()
+            self.assertEqual(run.call_count, 1)
+            toggle.assert_not_called()
+
+            profile_x, profile_y = round(50 * width / 306), round(50 * height / 104)
+            mini._on_press(SimpleNamespace(
+                x_root=root_x + profile_x, y_root=root_y + profile_y,
+                x=profile_x, y=profile_y,
+            ))
+            mini._on_release(SimpleNamespace(x=profile_x, y=profile_y))
+            self.assertEqual(toggle.call_count, 1)
+            self.assertEqual(run.call_count, 1)
+
     def test_real_tk_click_event_toggles_mini_panel_exactly_once(self):
         from unittest.mock import patch
 

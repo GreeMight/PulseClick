@@ -100,3 +100,85 @@ class PointCaptureOverlay:
                 window.destroy()
             except tk.TclError:
                 pass
+
+
+class RegionCaptureOverlay:
+    """Drag a physical-pixel rectangle anywhere on the virtual desktop."""
+
+    def __init__(
+        self, master, on_region: Callable[[int, int, int, int], None],
+        on_cancel: Callable[[], None],
+    ) -> None:
+        self.master = master
+        self.on_region = on_region
+        self.on_cancel = on_cancel
+        self._closed = False
+        self._start: tuple[int, int] | None = None
+        self._rectangle = None
+        left = user32.GetSystemMetrics(76)
+        top = user32.GetSystemMetrics(77)
+        width = user32.GetSystemMetrics(78)
+        height = user32.GetSystemMetrics(79)
+        self.overlay = tk.Toplevel(master)
+        self.overlay.overrideredirect(True)
+        self.overlay.attributes("-alpha", 0.28, "-topmost", True)
+        self.overlay.geometry(f"{width}x{height}+{left}+{top}")
+        self.canvas = tk.Canvas(
+            self.overlay, bg="#0B0618", highlightthickness=0, cursor="crosshair",
+        )
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.create_text(
+            width // 2, 30, text=master.t("capture.region_hint"),
+            fill="#F6F0FF", font=("Segoe UI", 15, "bold"),
+        )
+        self.canvas.bind("<ButtonPress-1>", self._press)
+        self.canvas.bind("<B1-Motion>", self._drag)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
+        self.canvas.bind("<Button-3>", self._escape)
+        self.canvas.bind("<Escape>", self._escape)
+        self.overlay.bind("<Escape>", self._escape)
+        self.canvas.focus_force()
+
+    def _press(self, event) -> str:
+        self._start = (int(event.x), int(event.y))
+        if self._rectangle is not None:
+            self.canvas.delete(self._rectangle)
+        self._rectangle = self.canvas.create_rectangle(
+            event.x, event.y, event.x, event.y,
+            outline="#A78BFA", width=3, dash=(7, 4),
+        )
+        return "break"
+
+    def _drag(self, event) -> str:
+        if self._start is not None and self._rectangle is not None:
+            self.canvas.coords(self._rectangle, self._start[0], self._start[1], event.x, event.y)
+        return "break"
+
+    def _release(self, event) -> str:
+        if self._start is None or self._closed:
+            return "break"
+        start_x, start_y = self._start
+        self._start = None
+        left, right = sorted((start_x, int(event.x)))
+        top, bottom = sorted((start_y, int(event.y)))
+        if right - left >= 8 and bottom - top >= 8:
+            origin_x = int(self.overlay.winfo_rootx())
+            origin_y = int(self.overlay.winfo_rooty())
+            self.on_region(origin_x + left, origin_y + top, right - left, bottom - top)
+            self.close()
+        return "break"
+
+    def _escape(self, _event=None) -> str:
+        if not self._closed:
+            self.on_cancel()
+            self.close()
+        return "break"
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.overlay.destroy()
+        except tk.TclError:
+            pass

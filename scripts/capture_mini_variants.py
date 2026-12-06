@@ -87,7 +87,7 @@ try:
         shots.append((style, shot))
         print(f"{style}: live transparency OK")
 
-    sheet = Image.new("RGB", (760, 480), "#0B1020")
+    sheet = Image.new("RGB", (760, 55 + ((len(shots) + 1) // 2) * 145), "#0B1020")
     draw = ImageDraw.Draw(sheet)
     for index, (style, shot) in enumerate(shots):
         column, row = index % 2, index // 2

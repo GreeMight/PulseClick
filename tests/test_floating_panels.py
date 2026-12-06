@@ -82,7 +82,8 @@ class FloatingPanelTests(unittest.TestCase):
         wheel_down = type("WheelEvent", (), {"delta": -120})()
         radial._wheel(wheel_down)
         self.assertEqual(radial._selected, "settings")
-        self.assertIsNotNone(radial._arrow_after)
+        self.assertIsNone(radial._arrow_after)
+        self.assertAlmostEqual(radial._arrow_angle, radial._arrow_target, places=3)
         radial._wheel(wheel_down)
         self.assertEqual(radial._selected, "profile")
         deadline = time.monotonic() + 1.0
@@ -97,6 +98,24 @@ class FloatingPanelTests(unittest.TestCase):
         radial.close()
         self.assertIsNone(radial._selected)
         self.assertIsNone(radial._arrow_after)
+
+    def test_radial_click_spawns_short_lived_ripple_without_delaying_action(self):
+        self.app.settings.mini_interface = "radial"
+        self.app._set_mini_enabled(True)
+        self.app.mini_widget.toggle_panel()
+        radial = self.app.mini_widget.radial_panel
+        with patch.object(self.app, "_mini_toggle_run") as toggle:
+            radial._clicked(type("ClickEvent", (), {"x": 360, "y": 258})())
+        toggle.assert_called_once_with()
+        self.assertEqual(len(radial._ripples), 1)
+        ripple = next(iter(radial._ripples))
+        self.assertTrue(ripple.window.winfo_viewable())
+        deadline = time.monotonic() + 0.9
+        while radial._ripples and time.monotonic() < deadline:
+            self.app.update()
+            time.sleep(0.01)
+        self.assertFalse(radial._ripples)
+        self.assertTrue(ripple._closed)
 
     def test_outside_click_closes_both_mini_interfaces(self):
         self.app._set_mini_enabled(True)

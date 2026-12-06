@@ -6,6 +6,10 @@ from pathlib import Path
 from typing import Any, Collection, Mapping
 from uuid import uuid4
 
+from .text_style import (
+    DEFAULT_FONT_COLOR, DEFAULT_FONT_FAMILY, normalize_font_color, normalize_font_family,
+)
+
 
 RESERVED_KEY_CODES = {0x1B: "Esc", 0x75: "F6", 0x77: "F8"}
 DEFAULT_CAPTURE_HOTKEY = 0x75
@@ -157,6 +161,9 @@ class FishingTarget:
     name: str = ""
     enabled: bool = True
     id: str = field(default_factory=lambda: uuid4().hex)
+    group_id: str = "group-1"
+    group_name: str = ""
+    group_enabled: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -164,11 +171,17 @@ class FishingTarget:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "FishingTarget":
         path = str(data.get("path", ""))[:1024]
+        # Version 4 and older stored one flat five-image list. Those images
+        # remain enabled together as the first group after the migration.
+        group_id = str(data.get("group_id") or "group-1")[:64]
         return cls(
             path=path,
             name=str(data.get("name") or Path(path).name)[:120],
             enabled=_bool(data.get("enabled"), True),
             id=str(data.get("id") or uuid4().hex)[:64],
+            group_id=group_id,
+            group_name=str(data.get("group_name", ""))[:120],
+            group_enabled=_bool(data.get("group_enabled"), True),
         )
 
 
@@ -182,11 +195,17 @@ class Settings:
     restore_cursor: bool = True
     mini_widget_enabled: bool = False
     mini_full_access: bool = False
+    update_notifications: bool = True
+    update_last_check: int = 0
+    update_latest_version: str = ""
+    update_release_url: str = ""
+    update_dismissed_version: str = ""
     mini_x: int = -1
     mini_y: int = -1
     language: str = "ru"
     ui_mode: str = "modern"
-    restore_window_on_stop: bool = True
+    font_family: str = DEFAULT_FONT_FAMILY
+    font_color: str = DEFAULT_FONT_COLOR
     completion_toast: bool = True
     window_opacity: int = 100
     window_image_path: str = ""
@@ -208,6 +227,26 @@ class Settings:
     fishing_cooldown_ms: int = 1000
     fishing_hold_ms: int = 50
     fishing_confirmations: int = 2
+    fishing_brightness: int = 35
+    fishing_orb: bool = True
+    fishing_region_x: int = 0
+    fishing_region_y: int = 0
+    fishing_region_width: int = 0
+    fishing_region_height: int = 0
+    fishing_move_enabled: bool = False
+    fishing_move_steer: bool = True
+    fishing_move_forward_key: int = 87
+    fishing_move_left_key: int = 65
+    fishing_move_right_key: int = 68
+    fishing_move_forward_name: str = "W"
+    fishing_move_left_name: str = "A"
+    fishing_move_right_name: str = "D"
+    fishing_move_pulse_ms: int = 250
+    fishing_move_duration_ms: int = 2000
+    fishing_move_deadzone: int = 12
+    fishing_interaction_mode: str = "click"
+    fishing_interact_key: int = 69
+    fishing_interact_name: str = "E"
     capture_hotkey: int = DEFAULT_CAPTURE_HOTKEY
     start_hotkey: int = DEFAULT_START_HOTKEY
     stop_hotkey: int = DEFAULT_STOP_HOTKEY
@@ -247,7 +286,7 @@ class Settings:
         mini_style = str(data.get("mini_style", "badge"))
         if mini_style not in {
             "badge", "orbit", "capsule", "crystal", "halo", "comet", "nova",
-            "nebula", "dock", "quantum",
+            "nebula", "dock", "quantum", "angular",
         }:
             mini_style = "badge"
         mini_interface = str(data.get("mini_interface", "classic"))
@@ -269,6 +308,21 @@ class Settings:
             cursor_style = "arrow"
         mini_accent = str(data.get("mini_accent", "#8B5CF6"))
         cursor_color = str(data.get("cursor_color", "#8B5CF6"))
+        interaction_mode = str(data.get("fishing_interaction_mode", "click"))
+        if interaction_mode not in {"click", "key", "key_click"}:
+            interaction_mode = "click"
+
+        def movement_key(raw, default: int) -> int:
+            code = _int(raw, default, 1, 254)
+            if code in {capture, start, stop}:
+                code = default
+            if code in {capture, start, stop}:
+                code = next(
+                    candidate for candidate in (87, 65, 68, 69)
+                    if candidate not in {capture, start, stop}
+                )
+            return code
+
         return cls(
             interval_ms=_int(data.get("interval_ms"), 150, 0, 3600000),
             cycles=_int(data.get("cycles"), 1, 1, 1000000),
@@ -278,11 +332,17 @@ class Settings:
             restore_cursor=_bool(data.get("restore_cursor"), True),
             mini_widget_enabled=_bool(data.get("mini_widget_enabled"), False),
             mini_full_access=_bool(data.get("mini_full_access"), False),
+            update_notifications=_bool(data.get("update_notifications"), True),
+            update_last_check=_int(data.get("update_last_check"), 0, 0, 4102444800),
+            update_latest_version=str(data.get("update_latest_version", ""))[:40],
+            update_release_url=str(data.get("update_release_url", ""))[:2048],
+            update_dismissed_version=str(data.get("update_dismissed_version", ""))[:40],
             mini_x=_int(data.get("mini_x"), -1, -100000, 100000),
             mini_y=_int(data.get("mini_y"), -1, -100000, 100000),
             language=language,
             ui_mode=ui_mode,
-            restore_window_on_stop=_bool(data.get("restore_window_on_stop"), True),
+            font_family=normalize_font_family(data.get("font_family")),
+            font_color=normalize_font_color(data.get("font_color")),
             completion_toast=_bool(data.get("completion_toast"), True),
             window_opacity=_int(data.get("window_opacity"), 100, 0, 100),
             window_image_path=str(data.get("window_image_path", ""))[:1024],
@@ -303,7 +363,27 @@ class Settings:
             fishing_scan_ms=_int(data.get("fishing_scan_ms"), 350, 100, 10000),
             fishing_cooldown_ms=_int(data.get("fishing_cooldown_ms"), 1000, 0, 60000),
             fishing_hold_ms=_int(data.get("fishing_hold_ms"), 50, 0, 5000),
-            fishing_confirmations=_int(data.get("fishing_confirmations"), 2, 1, 3),
+            fishing_confirmations=_int(data.get("fishing_confirmations"), 2, 1, 5),
+            fishing_brightness=_int(data.get("fishing_brightness"), 35, 0, 100),
+            fishing_orb=_bool(data.get("fishing_orb"), True),
+            fishing_region_x=_int(data.get("fishing_region_x"), 0, -100000, 100000),
+            fishing_region_y=_int(data.get("fishing_region_y"), 0, -100000, 100000),
+            fishing_region_width=_int(data.get("fishing_region_width"), 0, 0, 100000),
+            fishing_region_height=_int(data.get("fishing_region_height"), 0, 0, 100000),
+            fishing_move_enabled=_bool(data.get("fishing_move_enabled"), False),
+            fishing_move_steer=_bool(data.get("fishing_move_steer"), True),
+            fishing_move_forward_key=movement_key(data.get("fishing_move_forward_key"), 87),
+            fishing_move_left_key=movement_key(data.get("fishing_move_left_key"), 65),
+            fishing_move_right_key=movement_key(data.get("fishing_move_right_key"), 68),
+            fishing_move_forward_name=str(data.get("fishing_move_forward_name") or "W")[:40],
+            fishing_move_left_name=str(data.get("fishing_move_left_name") or "A")[:40],
+            fishing_move_right_name=str(data.get("fishing_move_right_name") or "D")[:40],
+            fishing_move_pulse_ms=_int(data.get("fishing_move_pulse_ms"), 250, 50, 2000),
+            fishing_move_duration_ms=_int(data.get("fishing_move_duration_ms"), 2000, 0, 60000),
+            fishing_move_deadzone=_int(data.get("fishing_move_deadzone"), 12, 0, 45),
+            fishing_interaction_mode=interaction_mode,
+            fishing_interact_key=movement_key(data.get("fishing_interact_key"), 69),
+            fishing_interact_name=str(data.get("fishing_interact_name") or "E")[:40],
             capture_hotkey=capture,
             start_hotkey=start,
             stop_hotkey=stop,
@@ -351,10 +431,20 @@ class Profile:
     battle_config: BattleConfig = field(default_factory=BattleConfig)
 
     def to_dict(self) -> dict[str, Any]:
+        targets: list[FishingTarget] = []
+        group_counts: dict[str, int] = {}
+        for target in self.fishing_targets:
+            count = group_counts.get(target.group_id, 0)
+            if target.group_id not in group_counts and len(group_counts) >= 5:
+                continue
+            if count >= 5:
+                continue
+            group_counts[target.group_id] = count + 1
+            targets.append(target)
         return {
-            "version": 4,
+            "version": 5,
             "settings": self.settings.to_dict(),
             "actions": [action.to_dict() for action in self.actions],
-            "fishing_targets": [target.to_dict() for target in self.fishing_targets[:5]],
+            "fishing_targets": [target.to_dict() for target in targets],
             "battle_config": self.battle_config.to_dict(),
         }

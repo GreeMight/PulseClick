@@ -1,6 +1,6 @@
 # PulseClick RU
 
-**Версия 2.1** · Современный интерфейс Aurora, улучшенный поиск изображений и оптимизированные мини‑виджеты.
+**Версия 2.5** · Современный интерфейс Aurora, улучшенная «Рыбалка», радиальное меню и уведомления об обновлениях.
 
 <p align="center">
   <img src="assets/pulseclick.png" alt="PulseClick" width="128">
@@ -14,12 +14,14 @@ PulseClick — оконный авто-кликер для Windows с визуа
 
 - **Сценарии кликов:** любое количество экранных точек, выбор кнопки мыши, интервалы, циклы и клики по текущей позиции курсора.
 - **Клавиши и сочетания:** запись нескольких клавиш, одновременные сочетания или последовательное воспроизведение, удержание, паузы и повторения.
-- **Поиск по изображению:** до пяти фрагментов экрана, распознавание увеличенных и уменьшенных объектов, подтверждение совпадения и точный клик по видимой области.
+- **Улучшенная «Рыбалка»:** до пяти групп по пять образцов, масштабирование, контурный и шаблонный поиск, резервная ORB-проверка, допуск яркости и поиск только в выделенной области экрана.
+- **Движение к цели:** настраиваемые клавиши движения и взаимодействия, повторное нахождение объекта и остановка без лишних действий.
 - **Авто-бой:** поиск маркеров боя, автоматическое нажатие боевой кнопки и продолжение исследования после завершения боя.
-- **Интерфейс Aurora:** современная навигация по пяти разделам, русский и английский языки, а также возможность вернуться к классическому виду.
-- **Мини-виджеты:** 10 визуальных стилей, варианты рамок, цвета и анимации; боковая панель или радиальное меню по нажатию.
+- **Интерфейс Aurora:** современная навигация по пяти разделам, русский и английский языки, выбор шрифта и точная настройка RGB-цвета текста.
+- **Мини-виджеты:** 10 визуальных стилей, включая «Угловой», рамки, цвета и анимации; боковая панель или радиальное меню с волновым откликом.
 - **Полный доступ из мини-меню:** компактные панели точек, клавиш, курсора и поиска изображений без открытия главного окна.
-- **Быстрая отрисовка:** кеширование изображений и поэтапная подготовка кадров анимации без блокировки переключения вкладок и настроек.
+- **Быстрая отрисовка:** кеширование изображений, независимая анимация стрелки и поэтапная подготовка кадров без блокировки интерфейса.
+- **Уведомления об обновлениях:** проверка стабильных релизов GitHub и открытие официальной страницы без автоматического скачивания.
 - **Автосохранение:** профиль и настройки сохраняются локально в `%LOCALAPPDATA%\PulseClick\profile.json`.
 
 ## Горячие клавиши по умолчанию
@@ -97,7 +99,7 @@ requirements.txt        Зафиксированные зависимости
 
 # PulseClick ENG
 
-**Version 2.1** · Modern Aurora interface, improved image recognition, and optimized mini-widgets.
+**Version 2.5** · Modern Aurora interface, improved Fishing, a polished radial menu, and update notifications.
 
 <p align="center">
   <img src="assets/pulseclick.png" alt="PulseClick" width="128">
@@ -111,12 +113,14 @@ PulseClick is a window-based auto-clicker for Windows with a visual script edito
 
 - **Click scenarios:** any number of on‑screen points, mouse button selection, intervals, cycles, and clicks at the current cursor position.
 - **Keys and shortcuts:** recording multiple keys, simultaneous shortcuts or sequential playback, hold, pause, and repeat.
-- **Image search:** up to five screen fragments, enlarged and reduced object recognition, match confirmation, and precise clicks on the visible area.
+- **Improved Fishing:** up to five groups of five samples, scaling, contour and template matching, ORB fallback, brightness tolerance, and a selectable screen search region.
+- **Target movement:** configurable movement and interaction keys, target reacquisition, and clean stopping without extra actions.
 - **Auto-battle:** battle-marker detection, automatic battle-button clicks, and exploration resuming after combat.
-- **Aurora interface:** modern navigation across five sections, Russian and English languages, and an optional classic layout.
-- **Mini‑widgets:** 10 visual styles, frame variants, colors, and animations; a sidebar or a radial menu that appears on tap.
+- **Aurora interface:** modern navigation across five sections, Russian and English languages, selectable fonts, and precise RGB text colors.
+- **Mini‑widgets:** 10 visual styles, including Angular, frame variants, colors, and animations; a sidebar or a radial menu with click ripples.
 - **Full access from the mini-menu:** compact panels for points, keys, cursor, and image search without opening the main window.
-- **Responsive rendering:** image caching and incremental animation-frame preparation keep tabs and settings responsive.
+- **Responsive rendering:** image caching, independent arrow animation, and incremental frame preparation keep the interface responsive.
+- **Update notifications:** stable GitHub release checks with a link to the official page and no automatic downloads.
 - **Auto-save:** the profile and settings are saved locally in `%LOCALAPPDATA%\PulseClick\profile.json`.
 
 ## Default hotkeys

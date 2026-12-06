@@ -74,5 +74,126 @@ class FishingUITests(unittest.TestCase):
         self.assertEqual(loaded.settings.fishing_confirmations, 3)
 
 
+    def test_groups_brightness_orb_and_region_are_persistent(self):
+        first_paths = []
+        second_paths = []
+        for index in range(10):
+            path = Path(self.temp.name) / f"grouped-{index}.png"
+            Image.new("RGB", (20, 20), (20 + index * 15, 80, 160)).save(path)
+            (first_paths if index < 5 else second_paths).append(str(path))
+        with patch("pulseclick.ui.filedialog.askopenfilenames", return_value=first_paths):
+            self.app._add_fishing_targets()
+        self.app._create_fishing_group()
+        with patch("pulseclick.ui.filedialog.askopenfilenames", return_value=second_paths):
+            self.app._add_fishing_targets()
+        self.app.update()
+        groups = self.app._fishing_groups()
+        self.assertEqual(len(groups), 2)
+        self.assertEqual([len(group["targets"]) for group in groups.values()], [5, 5])
+
+        first_group = next(iter(groups))
+        self.app._toggle_fishing_group(first_group, False)
+        self.assertFalse(self.app._fishing_groups()[first_group]["enabled"])
+        self.app.fishing_brightness_var.set(64)
+        self.app.fishing_orb_var.set(False)
+        self.app._fishing_region_selected(-300, 120, 640, 480)
+        self.app._apply_fishing_settings_from_ui()
+        self.app._autosave()
+        loaded = load_profile(self.profile_path)
+        self.assertEqual(loaded.settings.fishing_brightness, 64)
+        self.assertFalse(loaded.settings.fishing_orb)
+        self.assertEqual(loaded.settings.fishing_region_x, -300)
+        self.assertEqual(loaded.settings.fishing_region_width, 640)
+        self.assertEqual(len(loaded.fishing_targets), 10)
+
+    def test_region_selection_minimizes_before_overlay_and_restores_after_cancel(self):
+        self.app._select_fishing_region()
+        self.app.update()
+        self.assertEqual(self.app.state(), "iconic")
+        self.assertIsNone(self.app.region_overlay)
+        self.assertTrue(self.app._region_active)
+
+        for _ in range(20):
+            time.sleep(0.03)
+            self.app.update()
+            if self.app.region_overlay is not None:
+                break
+        overlay = self.app.region_overlay
+        self.assertIsNotNone(overlay)
+        overlay._escape()
+        self.app.update()
+        self.assertNotEqual(self.app.state(), "iconic")
+        self.assertFalse(self.app._region_active)
+        self.assertFalse(self.app.editor_open)
+
+    def test_engine_finish_does_not_restore_minimized_window(self):
+        self.app.running_mode = "actions"
+        self.app.iconify()
+        self.app.update()
+        self.assertEqual(self.app.state(), "iconic")
+        with patch.object(self.app, "_restore_window") as restore:
+            self.app._on_engine_finished(0, True, None)
+            self.app.update()
+        restore.assert_not_called()
+        self.assertEqual(self.app.state(), "iconic")
+
+    def test_movement_dialog_binds_custom_keys_and_persists(self):
+        self.app._open_fishing_movement()
+        dialog = self.app.fishing_movement_dialog
+        self.app.update()
+        self.assertTrue(self.app.editor_open)
+
+        dialog.enabled_var.set(True)
+        dialog.steer_var.set(True)
+        dialog.duration_var.set("1250")
+        dialog.pulse_var.set("150")
+        dialog.deadzone_var.set("9")
+        dialog.mode_var.set(self.app.t("fishing.action_key"))
+        dialog._mode_changed()
+
+        dialog._listen("forward")
+        event = type("KeyEvent", (), {"keycode": 85, "keysym": "u"})()
+        self.assertEqual(dialog._capture_key(event), "break")
+        dialog._listen("interact")
+        event = type("KeyEvent", (), {"keycode": 80, "keysym": "p"})()
+        self.assertEqual(dialog._capture_key(event), "break")
+
+        # Reserved global stop key is rejected without replacing Left/A.
+        dialog._listen("left")
+        event = type("KeyEvent", (), {"keycode": 27, "keysym": "Escape"})()
+        self.assertEqual(dialog._capture_key(event), "break")
+        self.assertEqual(dialog.settings.fishing_move_left_key, 65)
+        dialog._close()
+        self.app.update()
+
+        # Reopen after cancellation and save the detached, validated copy.
+        self.app._open_fishing_movement()
+        dialog = self.app.fishing_movement_dialog
+        dialog.enabled_var.set(True)
+        dialog.duration_var.set("1250")
+        dialog.pulse_var.set("150")
+        dialog.deadzone_var.set("9")
+        dialog.mode_var.set(self.app.t("fishing.action_key"))
+        dialog._listen("forward")
+        event = type("KeyEvent", (), {"keycode": 85, "keysym": "u"})()
+        dialog._capture_key(event)
+        dialog._listen("interact")
+        event = type("KeyEvent", (), {"keycode": 80, "keysym": "p"})()
+        dialog._capture_key(event)
+        dialog._save()
+        self.app.update()
+
+        loaded = load_profile(self.profile_path).settings
+        self.assertTrue(loaded.fishing_move_enabled)
+        self.assertEqual(loaded.fishing_move_forward_key, 85)
+        self.assertEqual(loaded.fishing_move_forward_name, "U")
+        self.assertEqual(loaded.fishing_interact_key, 80)
+        self.assertEqual(loaded.fishing_interaction_mode, "key")
+        self.assertEqual(loaded.fishing_move_duration_ms, 1250)
+        self.assertEqual(loaded.fishing_move_pulse_ms, 150)
+        self.assertEqual(loaded.fishing_move_deadzone, 9)
+        self.assertFalse(self.app.editor_open)
+
+
 if __name__ == "__main__":
     unittest.main()

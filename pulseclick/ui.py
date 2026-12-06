@@ -10,8 +10,9 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from PIL import Image, ImageOps
 
+from . import __version__
 from .battle_ui import BattleUIMixin
-from .capture_overlay import PointCaptureOverlay
+from .capture_overlay import PointCaptureOverlay, RegionCaptureOverlay
 from .cursor_overlay import CursorOverlay
 from .cursor_service import CursorManager, cursor_file
 from .engine import AutomationEngine
@@ -24,6 +25,9 @@ from .models import Action, FishingTarget, Profile
 from .native import GlobalHotkeyHook
 from .storage import default_profile_path, load_profile, save_profile
 from .surfaces import SurfaceCompositor, SurfaceLabel
+from .text_style import FONT_FAMILIES, normalize_font_color, normalize_font_family
+from .typography import apply_typography
+from .update_ui import UpdateUIMixin
 from .theme import (
     BG, BORDER, CYAN, FONT, GREEN, LAVENDER, MUTED, PANEL, PANEL_ALT,
     PURPLE, PURPLE_HOVER, RED, RED_HOVER, ROW, ROW_HOVER, TEXT,
@@ -125,6 +129,7 @@ class ActionEditor(ctk.CTkToplevel):
             buttons, text="Сохранить", fg_color=PURPLE, hover_color=PURPLE_HOVER,
             text_color="white", height=42, font=ctk.CTkFont(FONT, 13, "bold"), command=self._save,
         ).pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.master_app._apply_typography(self)
 
     def _place_and_focus(self) -> None:
         try:
@@ -205,7 +210,7 @@ class ActionEditor(ctk.CTkToplevel):
         self.destroy()
 
 
-class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
+class PulseClickApp(UpdateUIMixin, ModernUIMixin, BattleUIMixin, ctk.CTk):
     def __init__(self) -> None:
         # Text labels sit directly on the composited window/panel artwork.
         # Only explicit badges (status, action icons) should paint a background.
@@ -223,6 +228,11 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self._capture_active = False
         self._captured_batch: list[Action] = []
         self.capture_overlay: PointCaptureOverlay | None = None
+        self.region_overlay: RegionCaptureOverlay | None = None
+        self._region_open_after: str | None = None
+        self._region_active = False
+        self._fishing_pending_group: tuple[str, str] | None = None
+        self._fishing_group_labels: dict[str, str] = {}
         self.remap_active: str | None = None
         self.mini_widget: MiniWidget | None = None
 
@@ -244,9 +254,10 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self.restore_var = ctk.BooleanVar()
         self.mini_var = ctk.BooleanVar()
         self.mini_full_access_var = ctk.BooleanVar()
+        self.update_notifications_var = ctk.BooleanVar()
         self.language_var = ctk.StringVar()
         self.ui_mode_var = ctk.StringVar()
-        self.restore_window_var = ctk.BooleanVar()
+        self.font_family_var = ctk.StringVar()
         self.completion_toast_var = ctk.BooleanVar()
         self.window_opacity_var = ctk.DoubleVar()
         self.mini_style_var = ctk.StringVar()
@@ -265,6 +276,13 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self.fishing_cooldown_var = ctk.StringVar()
         self.fishing_hold_var = ctk.StringVar()
         self.fishing_confirm_var = ctk.StringVar()
+        self.fishing_brightness_var = ctk.DoubleVar()
+        self.fishing_orb_var = ctk.BooleanVar()
+        self.fishing_group_var = ctk.StringVar()
+        self.fishing_region_var = ctk.StringVar()
+        self.fishing_move_enabled_var = ctk.BooleanVar()
+        self.fishing_move_summary_var = ctk.StringVar()
+        self.fishing_movement_dialog = None
         self._sync_settings_ui()
 
         # Worker and native-hook threads never call Tk directly. They only put
@@ -307,6 +325,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
             self.after(200, lambda: self._set_icon(icon))
         if self.hook_error:
             self.after(500, lambda: self.toast("Глобальные горячие клавиши недоступны. Кнопки окна работают.", error=True))
+        self._initialize_updates()
 
     def _set_icon(self, icon: Path) -> None:
         if self._closing:
@@ -442,6 +461,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
     def _build_ui(self) -> None:
         if self.settings.ui_mode == "modern":
             self._build_modern_ui()
+            self._apply_typography()
             return
         self._background_refresh_after = None
         self.panel_color = self._calculated_panel_color()
@@ -478,7 +498,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         SurfaceLabel(self.header, text="Кликай. Автоматически.", text_color=MUTED,
                      fg_color="transparent", bg_color=BG,
                      font=ctk.CTkFont(FONT, 11)).grid(row=1, column=1, sticky="nw")
-        SurfaceLabel(self.header, text="v2.1", text_color=MUTED,
+        SurfaceLabel(self.header, text=f"v{__version__}", text_color=MUTED,
                      fg_color="transparent", bg_color=BG,
                      font=ctk.CTkFont(FONT, 11, "bold")).grid(
             row=0, column=3, rowspan=2, sticky="e", padx=(0, 28),
@@ -573,6 +593,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self._refresh_window_image_caption()
         self._refresh_mini_image_caption()
         self._apply_window_opacity()
+        self._apply_typography()
 
     def _section_changed(self) -> None:
         if not hasattr(self, "section_tabs"):
@@ -614,7 +635,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
                 "capsule": "custom.style_capsule", "crystal": "custom.style_crystal",
                 "halo": "custom.style_halo", "comet": "custom.style_comet", "nova": "custom.style_nova",
                 "nebula": "custom.style_nebula", "dock": "custom.style_dock",
-                "quantum": "custom.style_quantum",
+                "quantum": "custom.style_quantum", "angular": "custom.style_angular",
             },
             "mini_interface": {"classic": "mini.interface_classic", "radial": "mini.interface_radial"},
             "mini_shape": {"rounded": "custom.shape_rounded", "circle": "custom.shape_circle", "square": "custom.shape_square"},
@@ -647,6 +668,60 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         options = self.option_map(kind)
         return next((code for code, text in options.items() if text == label), next(iter(options)))
 
+    def font_family_options(self) -> list[str]:
+        return list(FONT_FAMILIES)
+
+    def _font_text_color(self, default: str) -> str:
+        # Standard theme roles stay intact until an explicit custom RGB color.
+        return self.settings.font_color if self.settings.font_color != "#F6F0FF" else default
+
+    def _apply_typography(self, widget=None) -> None:
+        roots = [self] if widget is None else [widget]
+        for root in roots:
+            apply_typography(root, self.settings.font_family, self.settings.font_color)
+        self._refresh_font_color_preview()
+        if widget is None:
+            self._sync_modern_navigation()
+            self._schedule_background_refresh()
+
+    def _refresh_font_color_preview(self) -> None:
+        if not hasattr(self, "font_color_preview"):
+            return
+        color = self.settings.font_color
+        self.font_color_preview.configure(border_color=color)
+        self.font_color_preview_label.configure(text_color=color)
+        font = self.font_color_preview_label.cget("font")
+        if isinstance(font, ctk.CTkFont):
+            font.configure(family=self.settings.font_family)
+        self.font_color_value.configure(text=color)
+
+    def _font_family_selected(self, selected: str) -> None:
+        family = normalize_font_family(selected)
+        self.font_family_var.set(family)
+        if family == self.settings.font_family:
+            return
+        self.settings.font_family = family
+        self._apply_typography()
+        self._autosave()
+
+    def _open_font_color_dialog(self) -> None:
+        from .font_dialog import FontColorDialog
+
+        dialog = getattr(self, "_font_color_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_force()
+            return
+        self._font_color_dialog = FontColorDialog(
+            self, self.settings.font_color, self.settings.font_family,
+            self._font_color_selected,
+        )
+
+    def _font_color_selected(self, color: str) -> None:
+        self.settings.font_color = normalize_font_color(color)
+        self._apply_typography()
+        self._autosave()
+
     def _language_selected(self, display: str) -> None:
         language = next((code for code, name in LANGUAGES.items() if name == display), "ru")
         if language == self.settings.language:
@@ -674,6 +749,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         if show_mini:
             self.after(60, self.mini_widget.show)
         self._set_running_ui(self.engine.is_running)
+        self._refresh_update_banner()
         self._autosave()
 
     def _interface_mode_changed(self, *_args) -> None:
@@ -706,6 +782,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         if show_mini:
             self.after(60, self.mini_widget.show)
         self._set_running_ui(False)
+        self._refresh_update_banner()
         self._autosave()
 
     def _general_settings_changed(self, *_args) -> None:
@@ -943,9 +1020,12 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
 
     def _setting_entry(self, parent, label: str, variable: ctk.StringVar, padx: int = 22) -> ctk.CTkEntry:
         background = parent.cget("fg_color")
-        SurfaceLabel(parent, text=label, text_color=MUTED,
+        SurfaceLabel(parent, text=label, text_color=MUTED, wraplength=185,
                      fg_color="transparent", bg_color=background,
-                     font=ctk.CTkFont(FONT, 12, "bold")).pack(anchor="w", padx=padx, pady=(0, 4))
+                     anchor="w", justify="left",
+                     font=ctk.CTkFont(FONT, 12, "bold")).pack(
+            fill="x", padx=(padx, padx + 14), pady=(0, 4),
+        )
         entry = ctk.CTkEntry(parent, textvariable=variable, height=35, fg_color=PANEL_ALT,
                              bg_color=background, border_color=BORDER, text_color=TEXT,
                              font=ctk.CTkFont(FONT, 13))
@@ -961,9 +1041,10 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self.restore_var.set(self.settings.restore_cursor)
         self.mini_var.set(self.settings.mini_widget_enabled)
         self.mini_full_access_var.set(self.settings.mini_full_access)
+        self.update_notifications_var.set(self.settings.update_notifications)
         self.language_var.set(LANGUAGES[self.settings.language])
         self.ui_mode_var.set(self.option_label("ui_mode", self.settings.ui_mode))
-        self.restore_window_var.set(self.settings.restore_window_on_stop)
+        self.font_family_var.set(self.settings.font_family)
         self.completion_toast_var.set(self.settings.completion_toast)
         self.window_opacity_var.set(self.settings.window_opacity)
         self.mini_style_var.set(self.option_label("mini_style", self.settings.mini_style))
@@ -982,7 +1063,52 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self.fishing_cooldown_var.set(str(self.settings.fishing_cooldown_ms))
         self.fishing_hold_var.set(str(self.settings.fishing_hold_ms))
         self.fishing_confirm_var.set(str(self.settings.fishing_confirmations))
+        self.fishing_brightness_var.set(self.settings.fishing_brightness)
+        self.fishing_orb_var.set(self.settings.fishing_orb)
+        self.fishing_move_enabled_var.set(self.settings.fishing_move_enabled)
+        self._sync_fishing_region_label()
+        self._sync_fishing_movement_summary()
         self._sync_battle_settings_ui()
+
+    def _sync_fishing_movement_summary(self) -> None:
+        if self.settings.fishing_move_enabled:
+            action = self.t({
+                "key": "fishing.action_key",
+                "key_click": "fishing.action_key_click",
+            }.get(self.settings.fishing_interaction_mode, "fishing.action_click"))
+            text = self.t(
+                "fishing.move_summary", forward=self.settings.fishing_move_forward_name,
+                left=self.settings.fishing_move_left_name, right=self.settings.fishing_move_right_name,
+                seconds=f"{self.settings.fishing_move_duration_ms / 1000:.1f}", action=action,
+            )
+        else:
+            text = self.t("fishing.move_summary_off")
+        self.fishing_move_summary_var.set(text)
+        if hasattr(self, "fishing_move_summary_label"):
+            self.fishing_move_summary_label.configure(text=text)
+
+    def _fishing_move_changed(self, *_args) -> None:
+        self.settings.fishing_move_enabled = bool(self.fishing_move_enabled_var.get())
+        self._sync_fishing_movement_summary()
+        self._schedule_autosave()
+
+    def _open_fishing_movement(self) -> None:
+        dialog = self.fishing_movement_dialog
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_force()
+            return
+        if self.engine.is_running or self._capture_active or self._region_active or self.editor_open:
+            self.toast(self.t("error.stop_first"), error=True)
+            return
+        from .movement_dialog import FishingMovementDialog
+        self.fishing_movement_dialog = FishingMovementDialog(self, self._fishing_movement_saved)
+
+    def _fishing_movement_saved(self, settings: Settings) -> None:
+        self.settings = settings
+        self._sync_settings_ui()
+        self._autosave()
+        self.toast(self.t("fishing.movement_saved"))
 
     def _fishing_confidence_changed(self, value=None) -> None:
         raw_value = self.fishing_confidence_var.get() if value is None else value
@@ -991,8 +1117,19 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
             self.fishing_confidence_value.configure(text=f"{self.settings.fishing_confidence}%")
         self._schedule_autosave()
 
+    def _fishing_brightness_changed(self, value=None) -> None:
+        raw_value = self.fishing_brightness_var.get() if value is None else value
+        self.settings.fishing_brightness = max(0, min(100, round(float(raw_value))))
+        if hasattr(self, "fishing_brightness_value"):
+            self.fishing_brightness_value.configure(text=str(self.settings.fishing_brightness))
+        self._schedule_autosave()
+
+    def _fishing_orb_changed(self, *_args) -> None:
+        self.settings.fishing_orb = bool(self.fishing_orb_var.get())
+        self._schedule_autosave()
+
     def _fishing_confirmations_changed(self, *_args) -> None:
-        self.settings.fishing_confirmations = max(1, min(3, int(self.fishing_confirm_var.get())))
+        self.settings.fishing_confirmations = max(1, min(5, int(self.fishing_confirm_var.get())))
         self._schedule_autosave()
 
     def _apply_fishing_settings_from_ui(self) -> None:
@@ -1005,10 +1142,12 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
             raise ValueError(self.t("error.fishing_numbers")) from exc
         if (
             not 100 <= scan <= 10000 or not 0 <= cooldown <= 60000
-            or not 0 <= hold <= 5000 or not 1 <= confirmations <= 3
+            or not 0 <= hold <= 5000 or not 1 <= confirmations <= 5
         ):
             raise ValueError(self.t("error.fishing_numbers"))
         self._fishing_confidence_changed()
+        self._fishing_brightness_changed()
+        self._fishing_orb_changed()
         self.settings.fishing_scan_ms = scan
         self.settings.fishing_cooldown_ms = cooldown
         self.settings.fishing_hold_ms = hold
@@ -1056,7 +1195,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self.settings.restore_cursor = bool(self.restore_var.get())
         self.settings.mini_widget_enabled = bool(self.mini_var.get())
         self.settings.mini_full_access = bool(self.mini_full_access_var.get())
-        self.settings.restore_window_on_stop = bool(self.restore_window_var.get())
+        self.settings.update_notifications = bool(self.update_notifications_var.get())
         self.settings.completion_toast = bool(self.completion_toast_var.get())
 
     def _refresh_actions(self) -> None:
@@ -1238,7 +1377,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
             text=self.t("scenario.add_points", key=self.settings.capture_hotkey_name),
             fg_color=PURPLE, hover_color=PURPLE_HOVER,
         )
-        self.status_badge.configure(text=self.t("run.ready"), text_color=GREEN, fg_color="#17332E")
+        self.status_badge.configure(text=self.t("run.ready"), text_color=self._font_text_color(GREEN), fg_color="#17332E")
 
     def _cancel_capture(self) -> None:
         if not self._capture_active:
@@ -1277,11 +1416,86 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         else:
             self.status_label.configure(text="Выбор завершён без добавления точек.")
 
+    def _fishing_groups(self) -> dict[str, dict]:
+        groups: dict[str, dict] = {}
+        for target in self.fishing_targets:
+            if target.group_id not in groups:
+                index = len(groups) + 1
+                groups[target.group_id] = {
+                    "name": target.group_name or self.t("fishing.group_default", index=index),
+                    "enabled": target.group_enabled,
+                    "targets": [],
+                }
+            groups[target.group_id]["targets"].append(target)
+        return groups
+
+    def _fishing_group_menu_values(self) -> list[str]:
+        values: list[str] = []
+        labels: dict[str, str] = {}
+        groups = self._fishing_groups()
+        for index, (group_id, group) in enumerate(groups.items(), 1):
+            label = group["name"]
+            if label in labels:
+                label = f"{label} #{index}"
+            labels[label] = group_id
+            values.append(label)
+        if self._fishing_pending_group is not None:
+            group_id, label = self._fishing_pending_group
+            if group_id not in groups:
+                labels[label] = group_id
+                values.append(label)
+        if not values:
+            label = self.t("fishing.group_default", index=1)
+            labels[label] = "group-1"
+            values.append(label)
+        self._fishing_group_labels = labels
+        return values
+
+    def _refresh_fishing_group_menu(self) -> None:
+        values = self._fishing_group_menu_values()
+        if self.fishing_group_var.get() not in values:
+            self.fishing_group_var.set(values[0])
+        if hasattr(self, "fishing_group_menu"):
+            self.fishing_group_menu.configure(values=values)
+
+    def _fishing_group_selected(self, _value=None) -> None:
+        self._fishing_pending_group = None
+
+    def _create_fishing_group(self) -> None:
+        if self.engine.is_running:
+            self.toast(self.t("error.stop_first"), error=True)
+            return
+        groups = self._fishing_groups()
+        if len(groups) >= 5 or self._fishing_pending_group is not None:
+            self.toast(self.t("error.fishing_group_limit"), error=True)
+            return
+        group_id = f"group-{uuid4().hex[:12]}"
+        name = self.t("fishing.group_default", index=len(groups) + 1)
+        self._fishing_pending_group = (group_id, name)
+        self._refresh_fishing_group_menu()
+        self.fishing_group_var.set(name)
+        self.toast(self.t("fishing.group_created"))
+
+    def _selected_fishing_group(self) -> tuple[str, str]:
+        if not self._fishing_group_labels:
+            self._refresh_fishing_group_menu()
+        selected = self.fishing_group_var.get()
+        if selected not in self._fishing_group_labels:
+            self._refresh_fishing_group_menu()
+            selected = self.fishing_group_var.get()
+        return self._fishing_group_labels[selected], selected.split(" #")[0]
+
     def _add_fishing_targets(self) -> None:
         if self.engine.is_running:
             self.toast(self.t("error.stop_first"), error=True)
             return
-        remaining = 5 - len(self.fishing_targets)
+        group_id, group_name = self._selected_fishing_group()
+        groups = self._fishing_groups()
+        if group_id not in groups and len(groups) >= 5:
+            self.toast(self.t("error.fishing_group_limit"), error=True)
+            return
+        current = len(groups.get(group_id, {}).get("targets", []))
+        remaining = 5 - current
         if remaining <= 0:
             self.toast(self.t("error.fishing_limit"), error=True)
             return
@@ -1303,8 +1517,12 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
                 continue
             self.fishing_targets.append(FishingTarget(
                 path=str(destination), name=Path(path).name, enabled=True,
+                group_id=group_id, group_name=group_name, group_enabled=True,
             ))
             added += 1
+        if added and self._fishing_pending_group is not None:
+            if self._fishing_pending_group[0] == group_id:
+                self._fishing_pending_group = None
         if len(paths) > remaining:
             self.toast(self.t("error.fishing_limit"), error=True)
         elif invalid:
@@ -1315,57 +1533,88 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self._autosave()
 
     def _refresh_fishing_targets(self) -> None:
+        groups = self._fishing_groups()
+        self._refresh_fishing_group_menu()
         if not hasattr(self, "fishing_scroll"):
             return
         self._fishing_thumbnails = []
         for child in self.fishing_scroll.winfo_children():
             child.destroy()
-        self.fishing_count_label.configure(text=self.t("fishing.count", count=len(self.fishing_targets)))
-        for target in self.fishing_targets:
-            row = ctk.CTkFrame(self.fishing_scroll, fg_color=ROW, bg_color=PANEL_ALT,
-                               corner_radius=10, height=66)
-            row.pack(fill="x", padx=3, pady=3)
-            row.grid_columnconfigure(2, weight=1)
-            enabled_var = ctk.BooleanVar(value=target.enabled)
+        self.fishing_count_label.configure(text=self.t(
+            "fishing.group_count", groups=len(groups), count=len(self.fishing_targets),
+        ))
+        for group_id, group in groups.items():
+            header = ctk.CTkFrame(
+                self.fishing_scroll, fg_color="transparent", bg_color=PANEL_ALT,
+            )
+            header.pack(fill="x", padx=4, pady=(7, 0))
+            group_enabled = ctk.BooleanVar(value=group["enabled"])
             ctk.CTkCheckBox(
-                row, text="", variable=enabled_var, width=22, height=22,
-                fg_color=PURPLE, bg_color=ROW, hover_color=PURPLE_HOVER, border_color=BORDER,
-                command=lambda item=target, var=enabled_var: self._toggle_fishing_target(item, var.get()),
-            ).grid(row=0, column=0, padx=(8, 4), pady=12)
-            dimensions = ""
-            try:
-                with Image.open(target.path) as opened:
-                    source = opened.convert("RGBA")
-                    dimensions = f"{opened.width} × {opened.height} px"
-                    contained = ImageOps.contain(source, (46, 46), method=Image.Resampling.LANCZOS)
-                    preview = Image.new("RGBA", (46, 46), (12, 21, 37, 255))
-                    preview.paste(
-                        contained,
-                        ((46 - contained.width) // 2, (46 - contained.height) // 2),
-                        contained,
-                    )
-                thumbnail = ctk.CTkImage(preview, preview, size=(46, 46))
-                self._fishing_thumbnails.append(thumbnail)
-                SurfaceLabel(row, text="", image=thumbnail, width=46, height=46,
-                             fg_color="transparent", bg_color=ROW).grid(row=0, column=1, padx=4)
-            except Exception:
-                SurfaceLabel(row, text="?", width=46, height=46, text_color=RED,
-                             fg_color="transparent", bg_color=ROW).grid(row=0, column=1, padx=4)
-            name = target.name or Path(target.path).name
-            short_name = name if len(name) <= 25 else name[:22] + "…"
+                header, text="", variable=group_enabled, width=22, height=22,
+                fg_color=PURPLE, bg_color=PANEL_ALT, hover_color=PURPLE_HOVER,
+                border_color=BORDER,
+                command=lambda selected=group_id, var=group_enabled: self._toggle_fishing_group(selected, var.get()),
+            ).pack(side="left", padx=(5, 3))
             SurfaceLabel(
-                row, text=short_name + (f"\n{dimensions}" if dimensions else ""),
-                text_color=TEXT if target.enabled else MUTED, anchor="w", justify="left",
-                fg_color="transparent", bg_color=ROW,
-                font=ctk.CTkFont(FONT, 10, "bold"),
-            ).grid(row=0, column=2, sticky="ew", padx=5)
-            ctk.CTkButton(
-                row, text="×", width=30, height=32, fg_color="transparent", bg_color=ROW,
-                hover_color="#49233F", text_color=MUTED,
-                font=ctk.CTkFont(FONT, 15, "bold"),
-                command=lambda item=target: self._delete_fishing_target(item),
-            ).grid(row=0, column=3, padx=(2, 7))
+                header, text=self.t("fishing.group_samples", name=group["name"], count=len(group["targets"])),
+                text_color=TEXT if group["enabled"] else MUTED,
+                fg_color="transparent", bg_color=PANEL_ALT,
+                font=ctk.CTkFont(FONT, 11, "bold"),
+            ).pack(side="left", padx=4, pady=4)
+            for target in group["targets"]:
+                row = ctk.CTkFrame(self.fishing_scroll, fg_color=ROW, bg_color=PANEL_ALT,
+                                   corner_radius=10, height=66)
+                row.pack(fill="x", padx=3, pady=3)
+                row.grid_columnconfigure(2, weight=1)
+                enabled_var = ctk.BooleanVar(value=target.enabled)
+                ctk.CTkCheckBox(
+                    row, text="", variable=enabled_var, width=22, height=22,
+                    fg_color=PURPLE, bg_color=ROW, hover_color=PURPLE_HOVER, border_color=BORDER,
+                    command=lambda item=target, var=enabled_var: self._toggle_fishing_target(item, var.get()),
+                ).grid(row=0, column=0, padx=(8, 4), pady=12)
+                dimensions = ""
+                try:
+                    with Image.open(target.path) as opened:
+                        source = opened.convert("RGBA")
+                        dimensions = f"{opened.width} × {opened.height} px"
+                        contained = ImageOps.contain(source, (46, 46), method=Image.Resampling.LANCZOS)
+                        preview = Image.new("RGBA", (46, 46), (12, 21, 37, 255))
+                        preview.paste(
+                            contained, ((46 - contained.width) // 2, (46 - contained.height) // 2),
+                            contained,
+                        )
+                    thumbnail = ctk.CTkImage(preview, preview, size=(46, 46))
+                    self._fishing_thumbnails.append(thumbnail)
+                    SurfaceLabel(row, text="", image=thumbnail, width=46, height=46,
+                                 fg_color="transparent", bg_color=ROW).grid(row=0, column=1, padx=4)
+                except Exception:
+                    SurfaceLabel(row, text="?", width=46, height=46, text_color=RED,
+                                 fg_color="transparent", bg_color=ROW).grid(row=0, column=1, padx=4)
+                name = target.name or Path(target.path).name
+                short_name = name if len(name) <= 25 else name[:22] + "…"
+                SurfaceLabel(
+                    row, text=short_name + (f"\n{dimensions}" if dimensions else ""),
+                    text_color=TEXT if target.enabled and target.group_enabled else MUTED,
+                    anchor="w", justify="left", fg_color="transparent", bg_color=ROW,
+                    font=ctk.CTkFont(FONT, 10, "bold"),
+                ).grid(row=0, column=2, sticky="ew", padx=5)
+                ctk.CTkButton(
+                    row, text="×", width=30, height=32, fg_color="transparent", bg_color=ROW,
+                    hover_color="#49233F", text_color=MUTED,
+                    font=ctk.CTkFont(FONT, 15, "bold"),
+                    command=lambda item=target: self._delete_fishing_target(item),
+                ).grid(row=0, column=3, padx=(2, 7))
         self._apply_dynamic_theme(self.fishing_scroll)
+
+    def _toggle_fishing_group(self, group_id: str, enabled: bool) -> None:
+        if self.engine.is_running:
+            self._refresh_fishing_targets()
+            return
+        for target in self.fishing_targets:
+            if target.group_id == group_id:
+                target.group_enabled = bool(enabled)
+        self._refresh_fishing_targets()
+        self._autosave()
 
     def _toggle_fishing_target(self, target: FishingTarget, enabled: bool) -> None:
         if self.engine.is_running:
@@ -1383,6 +1632,82 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self._refresh_fishing_targets()
         self._autosave()
         self.toast(self.t("fishing.deleted"))
+
+    def _sync_fishing_region_label(self) -> None:
+        if self.settings.fishing_region_width >= 8 and self.settings.fishing_region_height >= 8:
+            text = self.t(
+                "fishing.region_value", x=self.settings.fishing_region_x,
+                y=self.settings.fishing_region_y, width=self.settings.fishing_region_width,
+                height=self.settings.fishing_region_height,
+            )
+        else:
+            text = self.t("fishing.region_full")
+        self.fishing_region_var.set(text)
+        if hasattr(self, "fishing_region_label"):
+            self.fishing_region_label.configure(text=text)
+
+    def _select_fishing_region(self) -> None:
+        if self.engine.is_running or self._capture_active:
+            self.toast(self.t("error.capture_first"), error=True)
+            return
+        if self._region_active:
+            return
+        self._cancel_hotkey_remap()
+        if self.mini_widget:
+            self.mini_widget.close_panel()
+        self._region_active = True
+        self.editor_open = True
+        # Let Windows finish the minimize transition before placing the
+        # full-screen selection surface above the desktop.
+        self.iconify()
+        self._region_open_after = self.after(180, self._open_fishing_region_overlay)
+
+    def _open_fishing_region_overlay(self) -> None:
+        self._region_open_after = None
+        if self._closing or not self._region_active:
+            return
+        self.region_overlay = RegionCaptureOverlay(
+            self, self._fishing_region_selected, self._fishing_region_cancelled,
+        )
+
+    def _fishing_region_selected(self, x: int, y: int, width: int, height: int) -> None:
+        self.settings.fishing_region_x = x
+        self.settings.fishing_region_y = y
+        self.settings.fishing_region_width = width
+        self.settings.fishing_region_height = height
+        self._region_active = False
+        self.editor_open = False
+        self.region_overlay = None
+        self._restore_window()
+        self._sync_fishing_region_label()
+        self._autosave()
+        self.toast(self.t("fishing.region_selected", width=width, height=height))
+
+    def _fishing_region_cancelled(self) -> None:
+        self._region_active = False
+        self.editor_open = False
+        self.region_overlay = None
+        self._restore_window()
+        self.toast(self.t("fishing.region_cancelled"))
+
+    def _clear_fishing_region(self) -> None:
+        self.settings.fishing_region_width = 0
+        self.settings.fishing_region_height = 0
+        self._sync_fishing_region_label()
+        self._autosave()
+
+    def _close_region_overlay(self) -> None:
+        if self._region_open_after:
+            try:
+                self.after_cancel(self._region_open_after)
+            except Exception:
+                pass
+            self._region_open_after = None
+        overlay, self.region_overlay = self.region_overlay, None
+        self._region_active = False
+        self.editor_open = False
+        if overlay:
+            overlay.close()
 
     def _drain_ui_events(self) -> None:
         if self._closing:
@@ -1459,7 +1784,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
             self.after(250, self._minimize_for_run)
 
     def _start_fishing(self) -> None:
-        if self._capture_active:
+        if self._capture_active or self._region_active:
             self.toast(self.t("error.capture_first"), error=True)
             return
         try:
@@ -1468,7 +1793,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         except ValueError as exc:
             self.toast(str(exc), error=True)
             return
-        if not any(target.enabled for target in self.fishing_targets):
+        if not any(target.enabled and target.group_enabled for target in self.fishing_targets):
             self.toast(self.t("error.fishing_empty"), error=True)
             return
         self._autosave()
@@ -1505,6 +1830,12 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         )
         if hasattr(self, "fishing_start_button"):
             self.fishing_add_button.configure(state=state)
+            self.fishing_new_group_button.configure(state=state)
+            self.fishing_region_button.configure(state=state)
+            self.fishing_region_clear_button.configure(state=state)
+            self.fishing_group_menu.configure(state=state)
+            self.fishing_move_switch.configure(state=state)
+            self.fishing_move_button.configure(state=state)
             self.fishing_start_button.configure(
                 text=self.t("fishing.stop" if fishing_running else "fishing.start", key=self.settings.start_hotkey_name),
                 fg_color=RED if fishing_running else PURPLE,
@@ -1521,9 +1852,9 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
                 state="normal" if not running or battle_running else "disabled",
             )
         if running:
-            self.status_badge.configure(text=self.t("run.running"), text_color=CYAN, fg_color="#183345")
+            self.status_badge.configure(text=self.t("run.running"), text_color=self._font_text_color(CYAN), fg_color="#183345")
         else:
-            self.status_badge.configure(text=self.t("run.ready"), text_color=GREEN, fg_color="#17332E")
+            self.status_badge.configure(text=self.t("run.ready"), text_color=self._font_text_color(GREEN), fg_color="#17332E")
         self._apply_dynamic_theme(self.right_panel)
         if self.mini_widget:
             self.mini_widget.set_running(running)
@@ -1533,8 +1864,6 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
             self._cancel_capture()
         if self.engine.is_running:
             self.engine.stop()
-            if self.settings.restore_window_on_stop:
-                self._restore_window()
 
     def _on_engine_status(self, text: str) -> None:
         if not self._closing:
@@ -1567,8 +1896,6 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self.cursor_manager.restore()
         self._sync_tk_cursor()
         self._set_running_ui(False)
-        if self.settings.restore_window_on_stop:
-            self._restore_window()
         self.current_action_label.configure(text=self.t("run.waiting"))
         if finished_mode == "fishing" and hasattr(self, "fishing_status_label"):
             self.fishing_status_label.configure(text=self.t("fishing.clicks", count=completed))
@@ -1675,6 +2002,13 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         if any(action.kind == "key" and code in action.key_sequence for action in self.actions):
             self.mini_widget.set_notice(f"{name} уже используется в сценарии.", error=True)
             return "break"
+        fishing_keys = {
+            self.settings.fishing_move_forward_key, self.settings.fishing_move_left_key,
+            self.settings.fishing_move_right_key, self.settings.fishing_interact_key,
+        }
+        if code in fishing_keys:
+            self.mini_widget.set_notice(f"{name} уже используется в настройках рыбалки.", error=True)
+            return "break"
         setattr(self.settings, f"{kind}_hotkey", code)
         setattr(self.settings, f"{kind}_hotkey_name", name)
         self.remap_active = None
@@ -1764,7 +2098,9 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
     def toast(self, text: str, error: bool = False) -> None:
         if self._closing:
             return
-        self.status_label.configure(text=text, text_color=RED if error else MUTED)
+        self.status_label.configure(
+            text=text, text_color=self._font_text_color(RED if error else MUTED),
+        )
         if self._toast_after:
             try:
                 self.after_cancel(self._toast_after)
@@ -1774,7 +2110,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
 
     def _clear_toast(self) -> None:
         if not self._closing:
-            self.status_label.configure(text_color=MUTED)
+            self.status_label.configure(text_color=self._font_text_color(MUTED))
 
     def _on_close(self) -> None:
         if self._closing:
@@ -1783,7 +2119,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self._cancel_tab_refreshes()
         for attribute in (
             "_ui_drain_after", "_background_refresh_after",
-            "_toast_after", "_autosave_after",
+            "_toast_after", "_autosave_after", "_update_after",
         ):
             callback_id = getattr(self, attribute, None)
             if callback_id:
@@ -1795,6 +2131,7 @@ class PulseClickApp(ModernUIMixin, BattleUIMixin, ctk.CTk):
         self._capture_active = False
         self.remap_active = None
         self._close_capture_overlay()
+        self._close_region_overlay()
         if self.mini_widget:
             self.mini_widget.destroy()
         self.hooks.close()

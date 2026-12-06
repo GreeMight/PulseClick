@@ -90,6 +90,9 @@ class KeyActionEditor(ctk.CTkToplevel):
             hover_color=PURPLE_HOVER, text_color="white", height=42,
             font=ctk.CTkFont(FONT, 13, "bold"), command=self._save,
         ).pack(side="left", fill="x", expand=True, padx=(6, 0))
+        apply_typography = getattr(self.master_app, "_apply_typography", None)
+        if apply_typography is not None:
+            apply_typography(self)
         self.after(80, self._place_and_focus)
 
     def _label(self, parent, key, size, color, bold=False, wrap=0, pady=(0, 0)):

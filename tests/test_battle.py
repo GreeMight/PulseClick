@@ -132,7 +132,7 @@ class BattleStorageTests(unittest.TestCase):
             )
             save_profile(Profile(battle_config=config), path)
             raw = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(raw["version"], 4)
+            self.assertEqual(raw["version"], 5)
             loaded = load_profile(path)
             self.assertEqual(loaded.battle_config, config)
 

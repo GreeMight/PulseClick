@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 MINI_STYLES = (
     "orbit", "capsule", "crystal", "halo", "comet", "nova",
-    "nebula", "dock", "quantum",
+    "nebula", "dock", "quantum", "angular",
 )
 MINI_FRAMES = ("solid", "double", "corners", "dash")
 BASE_WIDTH = 306
@@ -28,6 +28,33 @@ def mini_dimensions(size: int, style: str) -> tuple[int, int]:
     width = round(size * 4.35)
     height = round(width * BASE_HEIGHT / BASE_WIDTH)
     return width, height
+
+
+MINI_ACTION_BOUNDS = {
+    "orbit": (215, 31, 255, 71),
+    "capsule": (215, 31, 255, 71),
+    "crystal": (207, 31, 247, 71),
+    "halo": (215, 31, 255, 71),
+    "comet": (210, 31, 250, 71),
+    "nova": (215, 31, 255, 71),
+    "nebula": (215, 34, 255, 74),
+    "dock": (215, 35, 255, 75),
+    "quantum": (215, 35, 255, 75),
+    "angular": (215, 31, 255, 71),
+}
+
+
+def mini_click_action(style: str, x: int, y: int, width: int, height: int) -> str:
+    """Route the visible run button independently from the profile/menu area."""
+    bounds = MINI_ACTION_BOUNDS.get(style)
+    if bounds is None or width <= 0 or height <= 0:
+        return "menu"
+    base_x, base_y = x * BASE_WIDTH / width, y * BASE_HEIGHT / height
+    x1, y1, x2, y2 = bounds
+    # A small logical-pixel margin makes the round control forgiving to click.
+    if x1 - 4 <= base_x <= x2 + 4 and y1 - 4 <= base_y <= y2 + 4:
+        return "run"
+    return "menu"
 
 
 def flatten_mini_transparency(image: Image.Image) -> Image.Image:
@@ -93,6 +120,20 @@ def _wide_outline_paths(style, inset=0):
             (inset, 52), (28 + inset, 12 + inset), (278 - inset, 12 + inset),
             (306 - inset, 52), (278 - inset, 92 - inset), (28 + inset, 92 - inset),
         ])]
+    if style == "angular":
+        return [
+            _dense_path([
+                (76 + inset, 18 + inset), (288 - inset, 18 + inset),
+                (302 - inset, 32 + inset), (302 - inset, 76 - inset),
+                (288 - inset, 90 - inset), (76 + inset, 90 - inset),
+                (64 + inset, 78 - inset), (64 + inset, 30 + inset),
+            ]),
+            _dense_path([
+                (52, 8 + inset), (88 - inset, 32 + inset),
+                (88 - inset, 72 - inset), (52, 96 - inset),
+                (16 + inset, 72 - inset), (16 + inset, 32 + inset),
+            ]),
+        ]
     specs = {
         "orbit": [((73, 26, 298, 92), 12), ((14, 4, 94, 84), 40)],
         "capsule": [((4, 14, 302, 90), 38)],
@@ -248,7 +289,7 @@ def render_mini_widget(
     phase: float = 0.0,
     frame: str = "solid",
 ) -> Image.Image:
-    """Render one of nine wide launchers at the geometry used by the profile."""
+    """Render one of ten wide launchers at the geometry used by the profile."""
     if style not in MINI_STYLES:
         raise ValueError(f"Unknown mini-widget style: {style}")
     if frame not in MINI_FRAMES:
@@ -326,10 +367,16 @@ def render_mini_widget(
 
     def action(x=215, y=31):
         shape("ellipse", (x, y, x + 40, y + 40), fill=(38, 23, 75, 230), outline=edge, width_px=1)
-        ImageDraw.Draw(image).polygon(
-            [(s(x + 16), s(y + 11)), (s(x + 29), s(y + 20)), (s(x + 16), s(y + 29))],
-            fill=white,
-        )
+        draw = ImageDraw.Draw(image)
+        if running:
+            draw.rounded_rectangle(
+                box((x + 14, y + 13, x + 27, y + 27)), radius=s(2), fill=white,
+            )
+        else:
+            draw.polygon(
+                [(s(x + 16), s(y + 11)), (s(x + 29), s(y + 20)), (s(x + 16), s(y + 29))],
+                fill=white,
+            )
 
     def gear(x, y):
         draw = ImageDraw.Draw(image)
@@ -350,6 +397,7 @@ def render_mini_widget(
         shape("ellipse", (14, 4, 94, 84), fill=(18, 12, 48, 250), radius=40)
         emblem((27, 17, 81, 71))
         copy(112, 34)
+        action()
         gear(278, 72)
         led(84, 7)
     elif style == "capsule":
@@ -373,6 +421,7 @@ def render_mini_widget(
         arc.arc(box((14, 10, 86, 82)), start=15, end=128, fill=(103, 232, 249, 255), width=s(3))
         emblem((27, 23, 73, 69))
         copy(108, 33)
+        action()
         gear(277, 55)
         led(79, 9)
     elif style == "comet":
@@ -394,6 +443,7 @@ def render_mini_widget(
         shape("rounded", (25, 20, 89, 84), fill=(29, 18, 63, 250), radius=12)
         emblem((36, 29, 78, 71), "rounded")
         copy(108, 30)
+        action()
         gear(278, 69)
         led(80, 13)
     elif style == "nebula":
@@ -426,6 +476,27 @@ def render_mini_widget(
         action(215, 35)
         gear(282, 73)
         led(72, 18)
+    elif style == "angular":
+        shape("polygon", [(76, 18), (288, 18), (302, 32), (302, 76),
+                          (288, 90), (76, 90), (64, 78), (64, 30)],
+              fill=(17, 16, 38, 250), outline=edge, width_px=2)
+        shape("polygon", [(52, 8), (88, 32), (88, 72), (52, 96), (16, 72), (16, 32)],
+              fill=(29, 20, 60, 255), outline=edge, width_px=2)
+        shape("polygon", [(52, 17), (79, 35), (79, 69), (52, 87), (25, 69), (25, 35)],
+              fill=(14, 24, 43, 255), outline="#67E8F9", width_px=1)
+        emblem((34, 34, 70, 70), "diamond")
+        # Technical corner brackets make the silhouette distinct from Quantum.
+        bracket = ImageDraw.Draw(image)
+        for points in (
+            ((98, 29), (98, 23), (126, 23)),
+            ((277, 79), (277, 85), (249, 85)),
+            ((291, 39), (297, 39), (297, 51)),
+        ):
+            bracket.line([(s(x), s(y)) for x, y in points], fill=_color("#67E8F9"), width=s(2))
+        copy(108, 30)
+        action(215, 31)
+        gear(280, 69)
+        led(83, 20)
 
     _draw_animated_paths(image, _wide_outline_paths(style), accent, animation, phase, scale)
     draw_wide_frame(image, style, accent, frame, scale)

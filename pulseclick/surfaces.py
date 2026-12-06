@@ -25,7 +25,7 @@ class SurfaceLabel(ctk.CTkLabel):
     def __init__(self, *args, **kwargs):
         self._surface_text_id = None
         super().__init__(*args, **kwargs)
-        self._canvas.bind("<Configure>", lambda _event: self._sync_surface_text(), add=True)
+        self._canvas.bind("<Configure>", lambda _event=None: self._sync_surface_text(), add=True)
         self._sync_surface_text()
 
     @property
@@ -106,7 +106,7 @@ class SurfaceSwitch(ctk.CTkSwitch):
         self._surface_text_id = None
         super().__init__(*args, **kwargs)
         self._text_label.lower(self._bg_canvas)
-        self._bg_canvas.bind("<Configure>", lambda _event: self._sync_surface_text(), add=True)
+        self._bg_canvas.bind("<Configure>", lambda _event=None: self._sync_surface_text(), add=True)
         self._bg_canvas.bind("<Button-1>", self.toggle)
         self._bg_canvas.bind("<Enter>", self._on_enter)
         self._bg_canvas.bind("<Leave>", self._on_leave)

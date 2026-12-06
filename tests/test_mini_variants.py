@@ -61,6 +61,23 @@ class MiniVariantTests(unittest.TestCase):
                 restored = Settings.from_dict({"mini_animation": animation})
                 self.assertEqual(restored.mini_animation, animation)
 
+    def test_every_wide_variant_has_independent_run_and_profile_zones(self):
+        from pulseclick.mini_styles import (
+            MINI_ACTION_BOUNDS, mini_click_action, mini_dimensions,
+        )
+
+        for style in MINI_STYLES:
+            with self.subTest(style=style):
+                width, height = mini_dimensions(72, style)
+                x1, y1, x2, y2 = MINI_ACTION_BOUNDS[style]
+                run_x = round((x1 + x2) / 2 * width / 306)
+                run_y = round((y1 + y2) / 2 * height / 104)
+                self.assertEqual(mini_click_action(style, run_x, run_y, width, height), "run")
+                profile_x = round(50 * width / 306)
+                profile_y = round(50 * height / 104)
+                self.assertEqual(mini_click_action(style, profile_x, profile_y, width, height), "menu")
+        self.assertEqual(mini_click_action("badge", 20, 20, 58, 58), "menu")
+
     def test_legacy_badge_geometry_is_unchanged(self):
         self.assertEqual(mini_dimensions(58, "badge"), (58, 58))
 
@@ -68,10 +85,10 @@ class MiniVariantTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "profile.json"
             save_profile(Profile(settings=Settings(
-                mini_style="nova", mini_interface="radial", mini_full_access=True,
+                mini_style="angular", mini_interface="radial", mini_full_access=True,
             )), path)
             loaded = load_profile(path)
-            self.assertEqual(loaded.settings.mini_style, "nova")
+            self.assertEqual(loaded.settings.mini_style, "angular")
             self.assertEqual(loaded.settings.mini_interface, "radial")
             self.assertTrue(loaded.settings.mini_full_access)
         fallback = Settings.from_dict({

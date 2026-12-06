@@ -13,7 +13,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageTk
 from .gif_frames import load_mini_image_frames
 from .mini_styles import (
     draw_badge_animation, draw_badge_frame, flatten_mini_transparency,
-    mini_dimensions, render_mini_widget,
+    mini_click_action, mini_dimensions, render_mini_widget,
 )
 from .theme import (
     BORDER, FONT, GREEN, LAVENDER, MUTED, PANEL, PANEL_ALT, PURPLE,
@@ -168,6 +168,7 @@ class MiniWidget:
         self.cycles_var = self.sidebar.cycles_var
         self.refresh_hotkeys()
         self.apply_appearance()
+        self.app._apply_typography(self.panel)
 
     def t(self, name: str, /, **values) -> str:
         return self.app.t(name, **values)
@@ -538,11 +539,20 @@ class MiniWidget:
         self._last_position = (self._origin[0] + dx, self._origin[1] + dy)
         self.badge.geometry(f"+{self._last_position[0]}+{self._last_position[1]}")
 
-    def _on_release(self, _event) -> None:
+    def _on_release(self, event) -> None:
         if self._dragging:
             self.app._mini_moved(*self._last_position)
         else:
-            self.toggle_panel()
+            action = mini_click_action(
+                self.app.settings.mini_style,
+                int(getattr(event, "x", -1)), int(getattr(event, "y", -1)),
+                self.badge.winfo_width(), self.badge.winfo_height(),
+            )
+            if action == "run":
+                self.close_panel()
+                self.app._mini_toggle_run()
+            else:
+                self.toggle_panel()
         self._dragging = False
 
     def set_running(self, running: bool) -> None:

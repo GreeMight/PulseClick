@@ -16,11 +16,12 @@ def _panel_color(parent) -> str:
     return color if color != "transparent" else parent.cget("bg_color")
 
 
-def _label(parent, text, size=12, color=MUTED, bold=False, wrap=270):
+def _label(parent, text, size=12, color=MUTED, bold=False, wrap=185):
     label = SurfaceLabel(parent, text=text, text_color=color, wraplength=wrap,
                          fg_color="transparent", bg_color=_panel_color(parent),
+                         anchor="w", justify="left",
                          font=ctk.CTkFont(FONT, size, "bold" if bold else "normal"))
-    label.pack(anchor="w", padx=16, pady=(0, 6))
+    label.pack(fill="x", padx=(16, 30), pady=(0, 6))
     return label
 
 
@@ -162,7 +163,6 @@ def _settings_tab(app, tab) -> None:
     _option(panel, app.language_var, list(LANGUAGES.values()), app._language_selected)
     _switch(panel, app.t("settings.minimize"), app.minimize_var, app._general_settings_changed)
     _switch(panel, app.t("settings.restore_cursor"), app.restore_var, app._general_settings_changed)
-    _switch(panel, app.t("settings.restore_window"), app.restore_window_var, app._general_settings_changed)
     _switch(panel, app.t("settings.completion_toast"), app.completion_toast_var, app._general_settings_changed)
     app.mini_switch = _switch(panel, app.t("settings.mini"), app.mini_var,
                               lambda: app._set_mini_enabled(bool(app.mini_var.get())))
@@ -173,6 +173,14 @@ def _settings_tab(app, tab) -> None:
         app._general_settings_changed,
     )
     _label(panel, app.t("settings.mini_full_access_hint"), 10, LAVENDER)
+    _switch(
+        panel, app.t("settings.update_notifications"), app.update_notifications_var,
+        app._update_notifications_changed,
+    )
+    app.update_check_button = _button(
+        panel, app.t("updates.check"), app.check_for_updates, primary=True,
+    )
+    _label(panel, app.t("settings.update_hint"), 10, LAVENDER)
     _label(panel, app.t("settings.safety"), 11, GREEN)
 
 
@@ -181,6 +189,33 @@ def _customization_tab(app, tab) -> None:
     _label(panel, app.t("custom.window_title"), 17, TEXT, True)
     _label(panel, app.t("custom.ui_mode"), bold=True)
     _option(panel, app.ui_mode_var, app.option_labels("ui_mode"), app._interface_mode_changed)
+
+    _label(panel, app.t("custom.font_title"), 17, TEXT, True)
+    _label(panel, app.t("custom.font_family"), bold=True)
+    app.font_family_menu = _option(
+        panel, app.font_family_var, app.font_family_options(), app._font_family_selected,
+    )
+    app.font_color_preview = ctk.CTkFrame(
+        panel, height=64, fg_color=PANEL_ALT, bg_color=app.panel_color,
+        corner_radius=12, border_width=1, border_color=app.settings.font_color,
+    )
+    app.font_color_preview.pack(fill="x", padx=16, pady=(2, 8))
+    app.font_color_preview.pack_propagate(False)
+    app.font_color_preview_label = ctk.CTkLabel(
+        app.font_color_preview, text="Aa", width=48, text_color=app.settings.font_color,
+        fg_color="transparent", bg_color=PANEL_ALT,
+        font=ctk.CTkFont(app.settings.font_family, 18, "bold"),
+    )
+    app.font_color_preview_label.pack(side="left", padx=14, pady=10)
+    app.font_color_value = ctk.CTkLabel(
+        app.font_color_preview, text=app.settings.font_color, text_color=MUTED,
+        fg_color="transparent", bg_color=PANEL_ALT,
+        font=ctk.CTkFont("Consolas", 11, "bold"),
+    )
+    app.font_color_value.pack(side="right", padx=14)
+    _button(panel, app.t("custom.font_color_edit"), app._open_font_color_dialog, primary=True)
+    _label(panel, app.t("custom.font_scaling_hint"), 10, LAVENDER)
+
     app.window_image_caption = _label(panel, app.t("custom.window_default"), 10)
     _button(panel, app.t("custom.window_upload"), app._choose_window_image, primary=True)
     _button(panel, app.t("custom.window_reset"), app._reset_window_image)
@@ -238,14 +273,44 @@ def _fishing_tab(app, tab) -> None:
     panel = _scroll(app, tab)
     _label(panel, app.t("fishing.title"), 17, TEXT, True)
     _label(panel, app.t("fishing.hint"), 11)
+    _label(panel, app.t("fishing.group"), bold=True)
+    app.fishing_group_menu = _option(
+        panel, app.fishing_group_var, app._fishing_group_menu_values(),
+        app._fishing_group_selected,
+    )
+    app.fishing_new_group_button = _button(
+        panel, app.t("fishing.group_new"), app._create_fishing_group,
+    )
     app.fishing_add_button = _button(panel, app.t("fishing.add"), app._add_fishing_targets, primary=True)
-    app.fishing_count_label = _label(panel, app.t("fishing.count", count=len(app.fishing_targets)), 11, LAVENDER)
+    app.fishing_count_label = _label(
+        panel, app.t("fishing.group_count", groups=len(app._fishing_groups()), count=len(app.fishing_targets)),
+        11, LAVENDER,
+    )
     app.fishing_scroll = ctk.CTkScrollableFrame(
-        panel, height=160, fg_color=PANEL_ALT, bg_color=app.panel_color, corner_radius=12,
+        panel, height=180, fg_color=PANEL_ALT, bg_color=app.panel_color, corner_radius=12,
         scrollbar_fg_color=app.panel_color, scrollbar_button_color=BORDER,
         scrollbar_button_hover_color=PURPLE,
     )
     app.fishing_scroll.pack(fill="x", padx=12, pady=(2, 12))
+
+    _label(panel, app.t("fishing.region"), bold=True)
+    app.fishing_region_label = _label(panel, app.fishing_region_var.get(), 10, LAVENDER)
+    app.fishing_region_button = _button(
+        panel, app.t("fishing.region_select"), app._select_fishing_region, primary=True,
+    )
+    app.fishing_region_clear_button = _button(
+        panel, app.t("fishing.region_clear"), app._clear_fishing_region,
+    )
+    _label(panel, app.t("fishing.region_hint"), 10, LAVENDER)
+
+    _label(panel, app.t("fishing.move_title"), 17, TEXT, True)
+    app.fishing_move_switch = _switch(
+        panel, app.t("fishing.move_short"), app.fishing_move_enabled_var, app._fishing_move_changed,
+    )
+    app.fishing_move_summary_label = _label(panel, app.fishing_move_summary_var.get(), 10, LAVENDER)
+    app.fishing_move_button = _button(
+        panel, app.t("fishing.move_configure"), app._open_fishing_movement, primary=True,
+    )
 
     confidence_header = ctk.CTkFrame(panel, fg_color=app.panel_color, bg_color=app.panel_color)
     confidence_header.pack(fill="x", padx=(16, 30), pady=(2, 4))
@@ -266,11 +331,34 @@ def _fishing_tab(app, tab) -> None:
         command=app._fishing_confidence_changed, fg_color=PANEL_ALT, bg_color=app.panel_color,
         progress_color=PURPLE, button_color=PURPLE, button_hover_color=PURPLE_HOVER,
     ).pack(fill="x", padx=(16, 30), pady=(0, 12))
+
+    brightness_header = ctk.CTkFrame(panel, fg_color=app.panel_color, bg_color=app.panel_color)
+    brightness_header.pack(fill="x", padx=(16, 30), pady=(2, 4))
+    brightness_header.grid_columnconfigure(0, weight=1)
+    SurfaceLabel(
+        brightness_header, text=app.t("fishing.brightness"), text_color=MUTED,
+        fg_color="transparent", bg_color=app.panel_color,
+        font=ctk.CTkFont(FONT, 12, "bold"),
+    ).grid(row=0, column=0, sticky="w")
+    app.fishing_brightness_value = SurfaceLabel(
+        brightness_header, text=str(app.settings.fishing_brightness), text_color=LAVENDER,
+        fg_color="transparent", bg_color=app.panel_color,
+        font=ctk.CTkFont(FONT, 12, "bold"), width=42, anchor="e",
+    )
+    app.fishing_brightness_value.grid(row=0, column=1, sticky="e")
+    ctk.CTkSlider(
+        panel, from_=0, to=100, number_of_steps=100, variable=app.fishing_brightness_var,
+        command=app._fishing_brightness_changed, fg_color=PANEL_ALT, bg_color=app.panel_color,
+        progress_color=PURPLE, button_color=PURPLE, button_hover_color=PURPLE_HOVER,
+    ).pack(fill="x", padx=(16, 30), pady=(0, 12))
+
+    _switch(panel, app.t("fishing.orb"), app.fishing_orb_var, app._fishing_orb_changed)
+    _label(panel, app.t("fishing.orb_hint"), 10, LAVENDER)
     app._setting_entry(panel, app.t("fishing.scan"), app.fishing_scan_var, padx=16)
     app._setting_entry(panel, app.t("fishing.cooldown"), app.fishing_cooldown_var, padx=16)
     app._setting_entry(panel, app.t("fishing.hold"), app.fishing_hold_var, padx=16)
     _label(panel, app.t("fishing.confirmation"), bold=True)
-    _option(panel, app.fishing_confirm_var, ["1", "2", "3"], app._fishing_confirmations_changed)
+    _option(panel, app.fishing_confirm_var, ["1", "2", "3", "4", "5"], app._fishing_confirmations_changed)
     _label(panel, app.t("fishing.confirmation_hint"), 10, LAVENDER)
     app.fishing_status_label = _label(panel, app.t("fishing.waiting"), 11)
     app.fishing_start_button = ctk.CTkButton(
